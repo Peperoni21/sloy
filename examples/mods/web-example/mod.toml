@@ -1,0 +1,12 @@
+api = 1
+id = "web-example"
+name = "Пример сайта"
+version = "1.0.0"
+description = "Пример внешней страницы с отдельным профилем."
+placement = "left"
+panel = "web"
+panel_width = 720
+panel_height = 440
+activation = "hover"
+url = "https://example.org/"
+domains = ["example.org"]

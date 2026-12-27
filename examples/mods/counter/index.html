@@ -1,0 +1,15 @@
+<html lang="ru"><title>Счётчик</title>
+<style>
+body{color-scheme:light dark;display:grid;place-content:center;min-height:100vh;margin:0;font:600 16px system-ui}
+output{display:block;text-align:center;font-size:64px;font-weight:800;margin:20px}
+button{border:0;border-radius:20px;padding:12px 24px;font:inherit}
+#plus{background:#315dd9;color:white}
+</style>
+<output aria-live="polite">0</output>
+<div><button id="reset">Сброс</button> <button id="plus">Добавить</button></div>
+<script>
+const channel = window.chrome.webview;
+channel.addEventListener("message", e => document.querySelector("output").textContent = e.data.label);
+document.getElementById("plus").onclick = () => channel.postMessage("add");
+document.getElementById("reset").onclick = () => channel.postMessage("reset");
+</script></html>

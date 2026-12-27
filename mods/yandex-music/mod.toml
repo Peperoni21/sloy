@@ -1,0 +1,18 @@
+api = 1
+id = "yandex-music"
+name = "Яндекс Музыка"
+version = "1.0.0"
+description = "Плеер в капсуле и на главной панели. Вход сохраняется при отключении."
+placement = "both"
+panel = "web"
+icon = "✦"
+url = "https://music.yandex.ru/"
+domains = ["music.yandex.ru","music.yandex.com","passport.yandex.ru","passport.yandex.com","sso.passport.yandex.ru","sso.ya.ru","id.yandex.ru","id.yandex.com","oauth.yandex.ru","oauth.yandex.com","ya.ru","yandex.ru"]
+
+[settings.preload]
+label = "Загружать при наведении"
+default = true
+
+[settings.home]
+label = "Звезда на главной панели"
+default = true

@@ -1,0 +1,22 @@
+[general]
+language = "ru"
+welcomed = true
+updates = false
+replace_taskbar = false
+
+[look]
+glass = "liquid"
+refraction = 0.65
+refract_windows = false
+
+[bar]
+edge = "bottom"
+all_screens = false
+reserve_space = false
+
+[feeds]
+clipboard = false
+
+[ai]
+t3 = false
+codex = false

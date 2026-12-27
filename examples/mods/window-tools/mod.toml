@@ -1,0 +1,9 @@
+api = 1
+id = "window-tools"
+name = "Окна"
+version = "1.0.0"
+description = "Расположите активное окно на экране или измените его размер."
+placement = "right"
+panel = "native"
+activation = "hover"
+windows = true

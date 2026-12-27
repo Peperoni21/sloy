@@ -1,0 +1,14 @@
+api = 1
+id = "deepl"
+name = "DeepL"
+version = "2.1.0"
+description = "Переводчик в панели SLOY. Фоновый помощник открывает DeepL и отправляет текст по кнопке «Перевести»."
+icon = "⇄"
+placement = "right"
+panel = "html"
+helper = "deepl-helper.exe"
+interval_ms = 500
+
+[settings.preload]
+label = "Загружать при наведении"
+default = true

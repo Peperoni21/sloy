@@ -1,0 +1,13 @@
+api = 1
+id = "focus"
+name = "Фокус"
+version = "1.0.0"
+description = "Пример мода без EXE. Запускает и приостанавливает отсчёт времени."
+icon = "◷"
+placement = "right"
+panel = "native"
+interval_ms = 1000
+
+[settings.short]
+label = "Короткий интервал · 5 минут"
+default = false

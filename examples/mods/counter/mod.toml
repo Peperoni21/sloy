@@ -1,0 +1,16 @@
+api = 1
+id = "counter"
+name = "Счётчик"
+version = "1.0.0"
+description = "Пример локального HTML. Нажмите плюс, чтобы увеличить значение."
+placement = "both"
+icon = "+"
+panel = "html"
+
+[settings.preload]
+label = "Загружать при наведении"
+default = true
+
+[settings.double]
+label = "Шаг 2"
+default = false

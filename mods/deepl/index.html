@@ -1,0 +1,389 @@
+<html lang="ru">
+<title>DeepL</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+    color-scheme: light dark;
+    --base: #eff3f9;
+    --card: #fff;
+    --ink: #18243a;
+    --muted: #596a84;
+    --line: #d7dfea;
+    --accent: #245cd1;
+    --soft: #e5eeff;
+    --error: #b83239;
+    font: 14px "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --base: #131925;
+        --card: #1c2535;
+        --ink: #f0f4ff;
+        --muted: #a1afc5;
+        --line: #344158;
+        --accent: #90baff;
+        --soft: #23395a;
+        --error: #ffadad;
+    }
+}
+* { box-sizing: border-box }
+body { margin: 0; color: var(--ink); background: var(--base); overflow: hidden }
+main { height: 100dvh; padding: 14px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px }
+button, input, textarea { font: inherit; color: inherit; background: none; border: 0 }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; border-radius: 10px; font-weight: 600 }
+button:hover:not(:disabled) { background: var(--soft); color: var(--accent) }
+button:disabled { opacity: .46; cursor: default }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+header, .fields { display: grid; grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr); align-items: center }
+.lang { padding: 0 12px; height: 40px; background: var(--card); border: 1px solid var(--line); justify-content: space-between }
+.lang span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.lang svg { color: var(--muted); width: 15px }
+#swap { height: 36px; width: 36px; color: var(--accent); justify-self: center }
+.fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: stretch }
+section { border-radius: 14px; background: var(--card); border: 1px solid var(--line); display: grid; grid-template-rows: minmax(0,1fr) 38px; min-height: 0; min-width: 0 }
+section:focus-within { border-color: var(--accent) }
+textarea { min-height: 0; width: 100%; padding: 15px 14px 6px; outline: 0; resize: none; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--line) transparent }
+textarea::placeholder, input::placeholder { color: var(--muted) }
+#result { color: var(--ink); background: transparent }
+.foot, footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted) }
+.foot { padding: 0 8px 6px 14px }
+.foot button { height: 29px; padding: 0 7px; flex-shrink: 0 }
+#detected { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.foot svg { width: 16px; height: 16px }
+footer { min-height: 40px }
+#status { line-height: 1.4; max-width: 66% }
+.error { color: var(--error) }
+#translate { background: #285dda; color: white; font-size: 14px; min-width: 134px; padding: 0 16px; height: 40px }
+#translate:hover:not(:disabled) { background: #194dc6; color: white }
+#translate:disabled { background: var(--line); color: var(--muted); opacity: 1 }
+#translate.busy { background: var(--card); color: var(--ink); border: 1px solid var(--line) }
+dialog { width: min(94vw, 350px); max-height: 90dvh; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: 0 12px 40px #0003 }
+dialog::backdrop { background: #0a162b55 }
+#search { display: block; padding: 10px; border-radius: 9px; background: var(--base); width: 100% }
+#options { margin-top: 6px; max-height: calc(90dvh - 74px); overflow: auto; scrollbar-width: thin }
+#options button { display: flex; justify-content: space-between; padding: 8px 10px; width: 100%; text-align: left; font-weight: 400 }
+#options button[aria-pressed=true] { color: var(--accent); background: var(--soft); font-weight: 600 }
+@media (prefers-reduced-motion: no-preference) {
+    main { opacity: 0 }
+    main.reveal { animation: reveal 190ms ease-out both }
+    @keyframes reveal {
+        from { opacity: 0; transform: translateY(4px) }
+        to { opacity: 1; transform: none }
+    }
+}
+@media (max-width: 480px) {
+    main { padding: 9px; gap: 8px }
+    .fields { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; gap: 8px }
+    textarea { padding: 10px; font-size: 15px }
+    .lang { padding: 0 8px; font-size: 13px }
+    #translate { min-width: 110px; padding: 0 10px }
+}
+@media (max-height: 340px) {
+    main { padding: 7px; gap: 6px }
+    .lang, #translate, footer { height: 32px; min-height: 32px }
+    section { grid-template-rows: minmax(0,1fr) 30px }
+}
+</style>
+<main>
+<header>
+    <button id="source" class="lang" aria-haspopup="dialog" aria-label="Исходный язык"><span>Определить язык</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <button id="swap" title="Поменять языки местами" aria-label="Поменять языки местами"><svg viewBox="0 0 24 24"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/></svg></button>
+    <button id="target" class="lang" aria-haspopup="dialog" aria-label="Язык перевода"><span>Русский</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+</header>
+<div class="fields">
+    <section>
+        <textarea id="input" placeholder="Введите или вставьте текст" aria-label="Исходный текст" spellcheck="false" dir="auto" autofocus></textarea>
+        <div class="foot">
+            <span id="count">0</span>
+            <button id="clear" title="Очистить текст" aria-label="Очистить текст" disabled><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+    </section>
+    <section>
+        <textarea id="result" aria-label="Перевод" placeholder="Перевод" readonly dir="auto"></textarea>
+        <div class="foot">
+            <span id="detected"></span>
+            <button id="copy" disabled><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg>Копировать</button>
+        </div>
+    </section>
+</div>
+<footer>
+    <span id="status" role="status">Подключение к DeepL…</span>
+    <button id="translate" title="Ctrl + Enter" disabled>Перевести</button>
+</footer>
+</main>
+<dialog id="picker" aria-label="Выбор языка">
+    <input id="search" type="search" placeholder="Найти язык" aria-label="Найти язык" spellcheck="false">
+    <div id="options"></div>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const channel = window.chrome.webview;
+const input = $('input'), output = $('result'), translate = $('translate');
+const picker = $('picker'), search = $('search'), options = $('options');
+const locale = new Intl.DisplayNames('ru', {type: 'language'});
+const limit = 12000;
+let languages = {source: [['auto','Detect language'],['en','English'],['ru','Russian']],
+                 target: [['ru','Russian'],['en-US','English (American)']]};
+let selected = {source:'auto', target:'ru'};
+let detected = '', side, job, timer, last = 0;
+let transfer = {id: '', data: ''};
+let ready = false;
+const popular = ['auto', 'ru', 'en', 'en-US'];
+const name = code => {
+    if (code === 'auto') return 'Определить язык';
+    if (code === 'en-US') return 'Английский (США)';
+    let label;
+    try { label = locale.of(code); } catch { label = code; }
+    label ||= code;
+    return label[0].toUpperCase() + label.slice(1);
+};
+function showStatus(message, error = false) {
+    $('status').textContent = message;
+    $('status').classList.toggle('error', error);
+}
+function refresh() {
+    const length = input.value.length;
+    $('count').textContent = length.toLocaleString('ru') + ' / ' + limit.toLocaleString('ru');
+    $('count').classList.toggle('error', length > limit);
+    $('clear').disabled = !length;
+    $('copy').disabled = !output.value;
+    $('detected').textContent = selected.source === 'auto' && detected ? name(detected) : '';
+    for (const key of ['source','target']) {
+        const label = name(selected[key]);
+        $(key).firstElementChild.textContent = label;
+        $(key).title = label;
+        $(key).disabled = !!job;
+    }
+    $('swap').disabled = !!job || (selected.source === 'auto' && !detected);
+    translate.disabled = !job && (!input.value.trim() || length > limit || selected.source === selected.target);
+    translate.textContent = job ? 'Отменить' : 'Перевести';
+    translate.classList.toggle('busy', !!job);
+}
+function reset() {
+    if (job) stop();
+    output.value = '';
+    detected = '';
+    if (input.value.length > limit) showStatus('Сократите текст до 12 000 символов', true);
+    else if (selected.source === selected.target) showStatus('Выберите разные языки для перевода', true);
+    else if (ready || !transfer) showStatus('Ctrl + Enter');
+    else showStatus('Подключение к DeepL…');
+    refresh();
+}
+input.oninput = reset;
+$('clear').onclick = () => {
+    input.value = '';
+    reset();
+    input.focus();
+};
+$('copy').onclick = async () => {
+    try {
+        await navigator.clipboard.writeText(output.value);
+    } catch {
+        output.select();
+        if (!document.execCommand('copy')) {
+            showStatus('Нажмите Ctrl + C, чтобы скопировать текст');
+            return;
+        }
+    }
+    showStatus('Перевод скопирован');
+};
+
+function showOptions() {
+    const query = search.value.toLowerCase().trim();
+    const matches = languages[side].filter(([code, original]) =>
+        [code, name(code), original].some(s => s.toLowerCase().includes(query)));
+    options.replaceChildren();
+    for (const [code] of matches) {
+        const button = document.createElement('button');
+        button.textContent = name(code);
+        button.setAttribute('aria-pressed', code === selected[side]);
+        button.onclick = () => {
+            selected[side] = code;
+            picker.close();
+            reset();
+            input.focus();
+        };
+        options.append(button);
+    }
+    if (!matches.length) options.textContent = ready ? 'Язык не найден' : 'Загружаем языки…';
+}
+search.oninput = showOptions;
+search.onkeydown = e => {
+    if (e.key === 'ArrowDown') options.querySelector('button')?.focus();
+    if (e.key === 'Enter') options.querySelector('button')?.click();
+};
+options.onkeydown = e => {
+    if (e.key === 'ArrowDown') e.target.nextElementSibling?.focus();
+    if (e.key === 'ArrowUp') (e.target.previousElementSibling || search).focus();
+};
+picker.onclick = e => {
+    if (e.target === picker) {
+        const r = picker.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) picker.close();
+    }
+};
+for (const key of ['source', 'target']) {
+    $(key).onclick = () => {
+        side = key;
+        search.value = '';
+        if (!ready && !transfer) open();
+        showOptions();
+        picker.showModal();
+        search.focus();
+    };
+}
+$('swap').onclick = () => {
+    const from = selected.source === 'auto' ? detected : selected.source;
+    const find = (key, code) => languages[key].find(([id]) => id === code || id.split('-')[0] === code.split('-')[0])?.[0];
+    const source = find('source', selected.target);
+    const target = find('target', from);
+    if (!source || !target) return;
+    selected = {source, target};
+    if (output.value) input.value = output.value;
+    reset();
+    input.focus();
+};
+
+function splitText(value) {
+    const chunks = [];
+    while (value.length > 1400) {
+        const head = value.slice(0, 1400);
+        const sentences = [...head.matchAll(/[.!?。！？]\s/g)];
+        const breaks = [head.lastIndexOf('\n'), sentences.at(-1)?.index, head.lastIndexOf(' ')];
+        const boundary = breaks.find(pos => pos > 700);
+        let end = boundary == null ? 1400 : boundary + 1;
+        if (/[\uD800-\uDBFF]/.test(head[end - 1])) end--;
+        while (end < value.length && /\s/.test(value[end])) end++;
+        chunks.push(value.slice(0, end));
+        value = value.slice(end);
+    }
+    chunks.push(value);
+    return chunks;
+}
+async function encode(value) {
+    const stream = new Blob([value]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+    let packed = '', bits = 0, count = 0;
+    for (const byte of bytes) {
+        bits = bits << 8 | byte;
+        count += 8;
+        while (count >= 5) {
+            count -= 5;
+            packed += alphabet[bits >> count & 31];
+        }
+    }
+    if (count) packed += alphabet[bits << (5 - count) & 31];
+    return packed;
+}
+
+// SLOY rate-limits actions to one per 40 ms. Send the next packet only after its predecessor is acknowledged.
+function send(action) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+        last = performance.now();
+        channel.postMessage(action);
+    }, Math.max(0, 55 - (performance.now() - last)));
+}
+function begin() {
+    transfer = {id: Math.random().toString(36).slice(2, 10), data: ''};
+    return transfer;
+}
+function open() {
+    showStatus('Подключение к DeepL…');
+    send('open-' + begin().id);
+}
+function stop() {
+    job = transfer = null;
+    send('cancel');
+    showStatus('Перевод остановлен');
+    refresh();
+}
+async function next() {
+    const part = job.chunks[job.index];
+    const current = begin();
+    const prefix = job.chunks.length > 1 ? (job.index + 1) + ' из ' + job.chunks.length + ' · ' : '';
+    showStatus(prefix + 'Подготовка…');
+    try {
+        current.text = await encode(part.trim());
+        if (transfer !== current) return;
+        const pair = selected.source.toLowerCase() + '--' + selected.target.toLowerCase();
+        send(['begin', current.id, current.text.length, pair].join('-'));
+    } catch {
+        stop();
+        showStatus('Не удалось подготовить текст', true);
+    }
+}
+function done(data) {
+    transfer = null;
+    if (data.error) {
+        job = null;
+        if (picker.open) picker.close();
+        showStatus(data.error, true);
+    } else if (data.languages) {
+        languages = data.languages;
+        for (const key of ['source','target']) {
+            languages[key].sort(([a],[b]) => {
+                const rank = code => popular.includes(code) ? popular.indexOf(code) : popular.length;
+                return rank(a) - rank(b) || name(a).localeCompare(name(b), 'ru');
+            });
+        }
+        ready = true;
+        if (picker.open) showOptions();
+        if (input.value.length <= limit && selected.source !== selected.target) showStatus('Ctrl + Enter');
+    } else if (job) {
+        detected = data.source || detected;
+        const part = job.chunks[job.index++];
+        const scroll = output.scrollTop;
+        output.value += data.text + (part.match(/\s+$/)?.[0] || '');
+        output.scrollTop = scroll;
+        if (job.index < job.chunks.length) next();
+        else {
+            job = null;
+            showStatus('Ctrl + Enter');
+            if (!ready) open();
+        }
+    }
+    refresh();
+}
+channel.addEventListener('message', ({data}) => {
+    if (!transfer || !data.body) return;
+    const [, id, kind, value, payload] = data.body.match(/^([^:]+):([^:]+):?(\d*):?([\s\S]*)$/) || [];
+    if (!transfer.id && id?.startsWith('load')) {
+        transfer.id = id;
+        requestAnimationFrame(() => document.querySelector('main').classList.add('reveal'));
+    }
+    if (id !== transfer.id) return;
+    if (kind === 'ack') {
+        const offset = Number(value);
+        const chunk = transfer.text.slice(offset, offset + 47);
+        send('p' + chunk);
+        const part = job.chunks.length > 1 ? (job.index + 1) + ' из ' + job.chunks.length + ' · ' : '';
+        showStatus(part + 'Передача текста · ' + Math.floor(100 * offset / transfer.text.length) + '%');
+    } else if (kind === 'wait' && job) {
+        showStatus(job.chunks.length > 1 ? 'Перевод… ' + (job.index + 1) + ' из ' + job.chunks.length : 'Перевод…');
+    } else if (kind === 'data' || kind === 'last') {
+        transfer.data += payload;
+        if (transfer.data.length !== Number(value)) return;
+        if (kind === 'last') done(JSON.parse(transfer.data));
+        else send('read-' + value);
+    }
+});
+translate.onclick = () => {
+    if (job) return stop();
+    output.value = '';
+    detected = '';
+    job = {chunks: splitText(input.value.trim()), index: 0};
+    refresh();
+    next();
+};
+input.onkeydown = e => {
+    if (e.ctrlKey && e.key === 'Enter' && !job) {
+        e.preventDefault();
+        translate.click();
+    }
+};
+refresh();
+</script>
+</html>
