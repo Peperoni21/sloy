@@ -124,7 +124,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
-            Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Media if st.cfg.bar.show_track && st.cfg.bar.track_title => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
@@ -593,7 +593,7 @@ fn pill(f: &mut Flow, st: &State) {
     let mode = st.pill();
     if matches!(mode, Pill::Idle | Pill::Media | Pill::Timer | Pill::Next(_) | Pill::Agents) {
         f.gap(5.0);
-        if st.mods.music() {
+        if st.pill_star() {
             f.add(34.0, |ui, r| music_button(ui, r.center(34.0, 34.0)));
         }
         for m in st.mods.buttons(smooth_core::mods::Placement::Pill).take(3) {
@@ -601,6 +601,7 @@ fn pill(f: &mut Flow, st: &State) {
         }
     }
     match mode {
+        Pill::Idle | Pill::Media if st.pill_star() && !st.cfg.bar.shows_track() => f.gap(5.0),
         Pill::Idle => {
             f.gap(6.0);
             f.text(&greeting(st), 13.5, 600, c.text);
@@ -640,38 +641,53 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
+            let bar = &st.cfg.bar;
             f.gap(4.0);
-            f.add(34.0, |ui, r| {
-                let r = r.center(34.0, 34.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
+            if bar.track_cover {
+                f.add(34.0, |ui, r| {
+                    let r = r.center(34.0, 34.0);
+                    match &st.cover {
+                        Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
+                        None => ui.picture(&IconRef::App(t.app.clone()), r),
+                    }
+                    let label = tr("Mini player");
+                    ui.spot(r, label, 9.0, Act::Toggle(What::Player)).tip = Some(label.into());
+                });
+            }
+            if bar.track_title {
+                if bar.track_cover {
+                    f.gap(10.0);
                 }
-                let label = tr("Mini player");
-                ui.spot(r, label, 9.0, Act::Toggle(What::Player)).tip = Some(label.into());
-            });
-            f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
-            f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
-                    ui.out.marquee = Some((title, t.title.clone(), style));
-                } else {
-                    ui.p.text(&t.title, title, style);
+                let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+                let shown = w.clamp(60.0, 210.0);
+                f.add(shown, |ui, r| {
+                    let full = ui.p.measure(&t.title, 13.0, 600);
+                    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                    let style = Ui::style(13.0, 600, c.text, Align::Left);
+                    if full > r.w && st.cfg.look.marquee && st.look.animations {
+                        ui.out.marquee = Some((title, t.title.clone(), style));
+                    } else {
+                        ui.p.text(&t.title, title, style);
+                    }
+                    if let Some(a) = artist {
+                        ui.text(&t.artist, a, 11.5, 400, c.dim);
+                    }
+                });
+            }
+            if bar.track_wave {
+                if bar.track_cover || bar.track_title {
+                    f.gap(14.0);
                 }
-                if let Some(a) = artist {
-                    ui.text(&t.artist, a, 11.5, 400, c.dim);
-                }
-            });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| {
-                let tint = music_color(st);
-                ui.p.glow(r.center(54.0, r.h - 4.0), tint.alpha(0.18));
-                ui.out.wave = Some((r.center(26.0, 20.0), tint));
-            });
+                f.add(26.0, |ui, r| {
+                    let tint = music_color(st);
+                    ui.p.glow(r.center(54.0, r.h - 4.0), tint.alpha(0.18));
+                    ui.out.wave = Some((r.center(26.0, 20.0), tint));
+                    if !bar.track_cover {
+                        let label = tr("Mini player");
+                        ui.spot(r, label, 9.0, Act::Toggle(What::Player)).tip = Some(label.into());
+                    }
+                });
+            }
             f.gap(16.0);
         }
         Pill::Timer => {

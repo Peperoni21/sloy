@@ -31,7 +31,9 @@ Hover over a player on the bar to play, pause or skip tracks from its window pre
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
 to hide these controls.
 
-Click the cover in the music island to open the mini player or the track title to open the home panel.
+In **Settings → Bar → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
+Turn off **Current track** to hide all three track details together. Click the cover to open the mini player, or click the
+equalizer when the cover is hidden. Click the track title to open the home panel.
 In *Settings → Appearance*, choose a theme, material and accent. Select *Side by side* to use the player and
 Quick Settings while adjusting the glass. Select it again to hide both. This option appears when the display
 has room for 1232 × 690 logical pixels at the current scale.
@@ -69,6 +71,9 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
+
+Open **Bluetooth** and select **Connect** next to a paired device. SLOY checks the connection status every half second
+while the list is open. Use **Devices** to open Windows Settings for pairing.
 
 Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Russian, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.

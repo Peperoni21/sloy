@@ -200,6 +200,11 @@ pub struct Bar {
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
+    pub music_star: bool,
+    pub show_track: bool,
+    pub track_title: bool,
+    pub track_cover: bool,
+    pub track_wave: bool,
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
@@ -217,6 +222,10 @@ fn supported_bar_order<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 }
 
 impl Bar {
+    pub fn shows_track(&self) -> bool {
+        self.show_track && (self.track_title || self.track_cover || self.track_wave)
+    }
+
     /// Connected display keys, primary first. Temporarily show the primary bar
     /// when every preferred display is unplugged, without changing preferences.
     pub fn screen_mask(&self, keys: &[String]) -> Vec<bool> {
@@ -392,6 +401,11 @@ impl Default for Bar {
             magnify: true,
             middle_click_closes: false,
             labels: true,
+            music_star: true,
+            show_track: true,
+            track_title: true,
+            track_cover: true,
+            track_wave: true,
             disk: DiskShows::Free,
             pins: None,
             hidden_apps: vec![],
@@ -599,6 +613,10 @@ mod tests {
         c.bar.apps_on = AppsOn::Own;
         c.bar.icon_size = 32.;
         c.bar.disk = DiskShows::Activity;
+        assert!(c.bar.shows_track() && c.bar.music_star && c.bar.track_title && c.bar.track_cover && c.bar.track_wave);
+        c.bar.track_title = false;
+        c.bar.track_cover = false;
+        c.bar.music_star = false;
         c.look.accent = "windows".into();
         c.save(&path).unwrap();
         let saved = Config::load(&path);

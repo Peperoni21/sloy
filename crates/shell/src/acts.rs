@@ -271,8 +271,8 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
-            Act::DisconnectBluetooth(address) => {
-                let _ = self.to.net.send(net::Cmd::DisconnectBluetooth(address));
+            Act::BluetoothDevice(action) => {
+                let _ = self.to.net.send(net::Cmd::BluetoothDevice(action));
             }
             Act::Connect(ssid, ask) => {
                 if ask {

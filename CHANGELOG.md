@@ -2,6 +2,23 @@
 
 Each version below supplies the release notes for SLOY.
 
+## 1.0.1
+
+### Bluetooth
+
+Open **Quick settings → Bluetooth** and select **Connect** beside a paired device. SLOY checks the connection status every half second while the panel is open. If the device is unavailable, you can retry from the same row.
+
+### Music in the pill
+
+Open **Settings → Bar → Music in the pill** to choose the Yandex Music star, album cover, track title and artist, and equalizer independently. Turn off **Current track** to keep just the star. To show the star and equalizer together, keep **Current track** on and turn off the cover and title. Click the equalizer to open the mini player when the cover is hidden.
+
+### Русский
+
+- В **Быстрых настройках → Bluetooth** нажмите **Подключить** рядом с сопряжённым устройством. Пока вкладка открыта, SLOY проверяет состояние устройств каждые полсекунды.
+- В **Настройках → Панель задач → Музыка в капсуле** можно отдельно включать звезду Яндекс Музыки, обложку, название с исполнителем и эквалайзер. Чтобы оставить только звезду, выключите **Текущий трек**. Для звезды с эквалайзером скройте обложку и название. Нажатие на эквалайзер откроет мини-плеер.
+
+Download **SLOY-Win11-x64.zip** and extract the entire archive to a new folder. Run `sloy.exe` to use your existing profile.
+
 ## 1.0.0
 
 SLOY 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each display. Hover over an app for window previews, type `timer 10` in Start to set a countdown, or drag a screenshot straight into a chat.

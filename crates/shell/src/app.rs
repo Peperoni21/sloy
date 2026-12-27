@@ -696,17 +696,12 @@ impl App {
                     jobs::towns(&self.link, &q);
                 }
             }
-            Tick::Rescan => match self.panel() {
-                Some(What::Quick(Quick::Wifi)) => {
+            Tick::Rescan => {
+                if self.panel() == Some(&What::Quick(Quick::Wifi)) {
                     let _ = self.to.net.send(net::Cmd::Scan);
                     self.after(Tick::Rescan, 10_000);
                 }
-                Some(What::Quick(Quick::Bluetooth)) => {
-                    let _ = self.to.net.send(net::Cmd::ScanBluetooth);
-                    self.after(Tick::Rescan, 2_500);
-                }
-                _ => {}
-            },
+            }
             Tick::Weather => {
                 if let Some(t) = &self.st.cfg.weather.town {
                     jobs::weather(&self.link, t);
@@ -1755,6 +1750,15 @@ impl App {
     pub fn panel(&self) -> Option<&What> {
         self.shown.panel.as_ref().map(|p| &p.what)
     }
+    fn set_panel(&mut self, panel: Option<Panel>) -> Option<Panel> {
+        let watching = self.panel() == Some(&What::Quick(Quick::Bluetooth));
+        let previous = std::mem::replace(&mut self.shown.panel, panel);
+        let now = self.panel() == Some(&What::Quick(Quick::Bluetooth));
+        if watching != now {
+            let _ = self.to.net.send(net::Cmd::WatchBluetooth(now));
+        }
+        previous
+    }
     /// The screen to open something on when nobody said which.
     pub fn here(&self) -> isize {
         let (x, y) = util::cursor();
@@ -1808,7 +1812,7 @@ impl App {
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
-        self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
+        self.set_panel(Some(Panel { what: what.clone(), monitor, from: from.unwrap_or_default() }));
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
@@ -1839,7 +1843,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
+        self.set_panel(Some(Panel { what, monitor, from }));
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
@@ -1898,7 +1902,9 @@ impl App {
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
                         self.forget_password();
-                        self.after(Tick::Rescan, 0);
+                        if *q == Quick::Wifi {
+                            self.after(Tick::Rescan, 0);
+                        }
                     }
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::ScanBluetooth);
@@ -1933,7 +1939,7 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
-        let Some(p) = self.shown.panel.take() else { return };
+        let Some(p) = self.set_panel(None) else { return };
         self.st.mods.target = None;
         self.st.side_by_side = false;
         if p.what == What::Welcome(SetupStep::Splash) {
@@ -2359,6 +2365,9 @@ impl App {
         }
         if was.general.startup_sound && !now.general.startup_sound {
             crate::brand::stop();
+        }
+        if was.bar.music_star && !now.bar.music_star {
+            self.hover_music(false);
         }
         if was.bar.edge != now.bar.edge {
             let to = if now.bar.edge == Edge::Top { 0.0 } else { 1.0 };

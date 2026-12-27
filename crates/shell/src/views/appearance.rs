@@ -113,7 +113,7 @@ pub fn desktop(ui: &Ui, r: Rect) {
         pill = pill.center(pill.w.min(234.0), h);
         draw_glass(pill);
         let mut content = pill.inset(9.0, 0.0);
-        if ui.st.mods.music() && content.w >= 75.0 {
+        if ui.st.pill_star() && content.w >= 75.0 {
             let star = content.cut_left(19.0);
             ui.p.circle(star.cx(), star.cy(), 8.5, rgb(0x141318));
             ui.center("✦", star, 13.0, 750, rgb(0xffcc00));

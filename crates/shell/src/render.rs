@@ -694,7 +694,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         blocked: false,
         failed: Some("Harbour Guest".into()),
         devices: vec![bt("Headphones", 1, true, Some(80)), bt("Keyboard", 2, false, None)],
-        bluetooth_disconnect: None,
+        bluetooth_change: None,
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
@@ -891,6 +891,17 @@ fn appearance_materials_sliders_and_quick_actions_work_at_both_scales() -> Resul
         st.mixer = true;
         assert_eq!(slider(&out), slider(&draw(&st, main, quick, false)?));
         st.side_by_side = false;
+        let bluetooth = What::Quick(Quick::Bluetooth);
+        let list = draw(&st, bluetooth.clone(), rect(0., 0., 384., 96.), true)?;
+        let actions: Vec<_> = list.spots.iter().filter_map(|s| if let Act::BluetoothDevice(action) = s.act { Some((action.address, action.connect)) } else { None }).collect();
+        assert_eq!(actions, [(1, false), (2, true)]);
+        let request = os::net::BluetoothAction { address: 2, connect: true };
+        st.net.bluetooth_change = Some(os::net::BluetoothChange::Pending(request));
+        let waiting = draw(&st, bluetooth.clone(), rect(0., 0., 384., 96.), true)?;
+        assert!(waiting.spots.is_empty());
+        st.net.bluetooth_change = Some(os::net::BluetoothChange::Failed(request));
+        let retry = draw(&st, bluetooth, rect(0., 0., 384., 96.), true)?;
+        assert!(retry.spots.iter().any(|s| matches!(s.act, Act::BluetoothDevice(action) if action == request)));
         let (w, h) = views::home::size(&st, ctx);
         let home = draw(&st, What::Home, rect(0., 0., w, h), false)?;
         let agenda = home.spots.iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap();
@@ -945,6 +956,28 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
         assert_eq!(home.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Music))).count(), 1);
         assert_eq!(home.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
     }
+    let mut st = demo(true, None, None);
+    st.events.clear();
+    st.code = None;
+    let pill = What::Island(Island::Pill);
+    let width = |st: &State| views::size(st, &gfx.shared, ctx, &pill).0;
+    let full = width(&st);
+    st.cfg.bar.track_title = false;
+    st.cfg.bar.track_cover = false;
+    let compact = draw(&st, pill.clone())?;
+    assert!(width(&st) < full && compact.wave.is_some() && compact.marquee.is_none());
+    assert!(compact.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
+    assert!(compact.spots.iter().any(|s| matches!(s.act, Act::Toggle(What::Player))));
+    assert!(compact.spots.iter().all(|s| !s.label.contains(&st.track.as_ref().unwrap().title)));
+    st.cfg.bar.show_track = false;
+    let star = draw(&st, pill.clone())?;
+    assert_eq!(width(&st), 44.);
+    assert!(star.wave.is_none() && star.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
+    st.cfg.bar.music_star = false;
+    assert_eq!(st.pill(), Pill::Idle);
+    assert!(draw(&st, What::Home)?.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
+    st.cfg.bar.show_track = true;
+    assert!(draw(&st, pill)?.wave.is_some());
     for mode in ["pill-timer", "pill-toast", "pill-shot"] {
         let mut st = demo(true, None, None);
         let what = pick(&mut st, mode).unwrap().remove(0);

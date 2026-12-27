@@ -83,7 +83,7 @@ pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | MODS,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | INPUT_LANGUAGE,
         What::Island(I::Mod(_)) => MODS,
         What::Island(I::Tray) => TRAY | ICONS,
@@ -96,7 +96,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(I::Mod(_)) => MODS | VIEW,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS,
         What::Player => MEDIA | ICONS | MODS | VIEW,
         What::Music => VIEW | MEDIA,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -148,7 +148,7 @@ pub fn key(st: &State, w: &What) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill() {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                Pill::Media if st.cfg.bar.show_track && st.cfg.bar.track_title => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 p => format!("{p:?}"),

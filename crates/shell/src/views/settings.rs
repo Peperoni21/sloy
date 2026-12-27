@@ -316,6 +316,16 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.section(tr("Music in the pill"));
+            if st.mods.music() {
+                l.toggle(tr("Yandex Music star"), "", cfg.bar.music_star, |c| c.bar.music_star ^= true);
+            }
+            l.toggle(tr("Current track"), tr("Turn off to hide the cover, title and equalizer together"), cfg.bar.show_track, |c| c.bar.show_track ^= true);
+            if cfg.bar.show_track {
+                l.toggle(tr("Track title and artist"), "", cfg.bar.track_title, |c| c.bar.track_title ^= true);
+                l.toggle(tr("Album cover"), "", cfg.bar.track_cover, |c| c.bar.track_cover ^= true);
+                l.toggle(tr("Equalizer"), "", cfg.bar.track_wave, |c| c.bar.track_wave ^= true);
+            }
             let enabled = st.displays.iter().filter(|d| d.enabled).count();
             if st.displays.len() > 1 {
                 l.section(tr("Show the bar on"));
@@ -337,6 +347,7 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
             } else {
+                l.section(tr("Displays"));
                 l.toggle(tr("On every screen"), "", cfg.bar.all_screens && cfg.bar.hidden_monitors.is_empty(), |c| {
                     c.bar.all_screens = !c.bar.all_screens || !c.bar.hidden_monitors.is_empty();
                     c.bar.hidden_monitors.clear();

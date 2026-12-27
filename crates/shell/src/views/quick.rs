@@ -5,7 +5,7 @@ use crate::ui::*;
 use smooth_core::color::Color;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
-use smooth_platform::net::BluetoothDisconnect;
+use smooth_platform::net::{BluetoothAction, BluetoothChange};
 use smooth_platform::power::Mode;
 use std::rc::Rc;
 
@@ -485,21 +485,22 @@ pub fn body(ui: &mut Ui, q: Quick) {
             }
         }
         Quick::Bluetooth => {
-            let disconnect = st.net.bluetooth_disconnect;
+            let change = st.net.bluetooth_change;
             for d in &st.net.devices {
                 let mut r = a.cut_top(48.0).inset(12.0, 2.0);
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
-                if let Some(address) = d.address.filter(|_| d.connected && !matches!(disconnect, Some(BluetoothDisconnect::Pending(_)))) {
-                    let label = tr("Disconnect");
+                if let Some(address) = d.address.filter(|_| !matches!(change, Some(BluetoothChange::Pending(_)))) {
+                    let action = BluetoothAction { address, connect: !d.connected };
+                    let label = if d.connected { tr("Disconnect") } else { tr("Connect device") };
                     let width = ui.p.measure(label, 13.0, 600).ceil() + 24.0;
-                    ui.button(r.cut_right(width).center(width, 32.0), None, label, Kind::Normal, Act::DisconnectBluetooth(address)).label = format!("{label} · {}", d.name);
+                    ui.button(r.cut_right(width).center(width, 32.0), None, label, Kind::Normal, Act::BluetoothDevice(action)).label = format!("{label} · {}", d.name);
                     r.cut_right(10.0);
                 }
-                let (status, color) = match (d.address, disconnect, d.connected) {
-                    (Some(a), Some(BluetoothDisconnect::Pending(b)), _) if a == b => (tr("Disconnecting…").into(), c.dim),
-                    (Some(a), Some(BluetoothDisconnect::Failed(b)), _) if a == b => (tr("Could not disconnect").into(), c.warn),
-                    (_, _, true) => (d.battery.map_or_else(|| tr("Connected").into(), |b| format!("{} · {b}%", tr("Connected"))), c.accent),
+                let (status, color) = match change {
+                    Some(BluetoothChange::Pending(action)) if d.address == Some(action.address) => (if action.connect { tr("Connecting…") } else { tr("Disconnecting…") }.into(), c.dim),
+                    Some(BluetoothChange::Failed(action)) if d.address == Some(action.address) => (if action.connect { tr("Could not connect") } else { tr("Could not disconnect") }.into(), c.warn),
+                    _ if d.connected => (d.battery.map_or_else(|| tr("Connected").into(), |b| format!("{} · {b}%", tr("Connected"))), c.accent),
                     _ => (tr("Paired").into(), c.dim),
                 };
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);

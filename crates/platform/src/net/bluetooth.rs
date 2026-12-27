@@ -1,11 +1,12 @@
 use super::Bluetooth;
 use std::mem::size_of;
 use windows::core::*;
-use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Bluetooth::GenericAttributeProfile::GattCommunicationStatus;
+use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
 use windows::Foundation::{IPropertyValue, IReference};
 use windows::Win32::Devices::Bluetooth::{BluetoothFindFirstRadio, BluetoothFindNextRadio, BluetoothFindRadioClose, BLUETOOTH_FIND_RADIO_PARAMS};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_DEVICE_NOT_CONNECTED, ERROR_NOT_FOUND, HANDLE};
 use windows::Win32::System::Ioctl::FILE_DEVICE_BLUETOOTH;
 use windows::Win32::System::IO::DeviceIoControl;
 
@@ -35,7 +36,7 @@ fn add_device(devices: &mut Vec<Bluetooth>, device: Bluetooth) {
     }
 }
 
-pub(super) fn paired() -> Result<Vec<Bluetooth>> {
+pub(super) fn paired(previous: &[Bluetooth], refresh_battery: bool) -> Result<Vec<Bluetooth>> {
     let classic = BluetoothDevice::GetDeviceSelectorFromPairingState(true)?;
     let le = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
     let selector = HSTRING::from(format!("({classic}) OR ({le})"));
@@ -52,13 +53,18 @@ pub(super) fn paired() -> Result<Vec<Bluetooth>> {
         let address = props.Lookup(ADDRESS).and_then(|v| v.cast::<IPropertyValue>()?.GetString()).ok().and_then(|s| address(&s.to_string()));
         add_device(&mut out, Bluetooth { name, address, connected, battery: None });
     }
-    if out.iter().any(|d| d.connected) {
+    let newly_connected = out.iter().any(|d| d.connected && !previous.iter().any(|old| old.connected && old.address == d.address));
+    if (refresh_battery || newly_connected) && out.iter().any(|d| d.connected) {
         for (name, level) in battery_levels().unwrap_or_default() {
             // Some drivers expose the battery only on a device with a similar name.
             let mut matching = out.iter_mut().filter(|d| d.connected && name.starts_with(&d.name));
             if let (Some(d), None) = (matching.next(), matching.next()) {
                 d.battery = Some(level.min(100));
             }
+        }
+    } else {
+        for d in out.iter_mut().filter(|d| d.connected && d.address.is_some()) {
+            d.battery = previous.iter().find(|old| old.connected && old.address == d.address).and_then(|old| old.battery);
         }
     }
     out.sort_by_key(|d| (!d.connected, d.name.to_lowercase(), d.address));
@@ -75,6 +81,28 @@ fn battery_levels() -> Result<Vec<(String, u8)>> {
             Some((d.Name().ok()?.to_string(), level))
         })
         .collect())
+}
+
+// An uncached request asks Windows to contact the remote device. Opening a
+// device object alone can just return cached information. Prefer Classic on
+// dual-mode headsets so a BLE companion link doesn't stand in for audio.
+pub(super) fn connect(address: u64) -> Result<Option<BluetoothLEDevice>> {
+    if let Ok(device) = BluetoothDevice::FromBluetoothAddressAsync(address).and_then(|op| op.join()) {
+        if device.DeviceInformation()?.Pairing()?.IsPaired()? {
+            device.GetRfcommServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)?.join()?;
+            return Ok(None);
+        }
+    }
+    let device = BluetoothLEDevice::FromBluetoothAddressAsync(address)?.join()?;
+    if !device.DeviceInformation()?.Pairing()?.IsPaired()? {
+        return Err(Error::from_hresult(ERROR_NOT_FOUND.to_hresult()));
+    }
+    let services = device.GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)?.join()?;
+    if services.Status()? != GattCommunicationStatus::Success {
+        return Err(Error::from_hresult(ERROR_DEVICE_NOT_CONNECTED.to_hresult()));
+    }
+    // Dropping the last handle can immediately release a GATT connection.
+    Ok(Some(device))
 }
 
 pub(super) fn disconnect(address: u64) -> Result<()> {

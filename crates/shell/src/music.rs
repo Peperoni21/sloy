@@ -101,7 +101,7 @@ impl App {
     }
 
     pub fn hover_music(&mut self, over: bool) {
-        if !over || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.mods.music_option("preload") {
+        if !over || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.pill_star() || !self.st.mods.music_option("preload") {
             self.cancel(Tick::MusicHover);
             self.cancel(Tick::MusicPrime);
             self.cancel(Tick::MusicCool);
@@ -120,7 +120,7 @@ impl App {
     }
 
     pub fn prime_music(&mut self) {
-        if !self.st.mods.music_option("preload") {
+        if !self.st.pill_star() || !self.st.mods.music_option("preload") {
             return;
         }
         let Some((win, crate::overlay::Slot::Bar(Island::Pill), _)) = self.hover else { return };

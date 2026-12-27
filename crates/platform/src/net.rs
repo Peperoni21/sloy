@@ -1,8 +1,10 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::core::*;
+use windows::Devices::Bluetooth::BluetoothLEDevice;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
@@ -29,9 +31,14 @@ pub struct Bluetooth {
     pub battery: Option<u8>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BluetoothDisconnect {
-    Pending(u64),
-    Failed(u64),
+pub struct BluetoothAction {
+    pub address: u64,
+    pub connect: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BluetoothChange {
+    Pending(BluetoothAction),
+    Failed(BluetoothAction),
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -50,18 +57,21 @@ pub struct Net {
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
-    pub bluetooth_disconnect: Option<BluetoothDisconnect>,
+    pub bluetooth_change: Option<BluetoothChange>,
 }
 impl Net {
-    fn bluetooth_connected(&self, address: u64) -> bool {
-        self.devices.iter().any(|d| d.address == Some(address) && d.connected)
+    fn device(&self, address: u64) -> Option<&Bluetooth> {
+        self.devices.iter().find(|d| d.address == Some(address))
     }
 
-    fn set_bluetooth_devices(&mut self, devices: Vec<Bluetooth>) {
-        self.devices = devices;
-        if let Some(BluetoothDisconnect::Pending(address) | BluetoothDisconnect::Failed(address)) = self.bluetooth_disconnect {
-            if !self.bluetooth_connected(address) {
-                self.bluetooth_disconnect = None;
+    fn can_change(&self, action: BluetoothAction) -> bool {
+        self.bluetooth == Some(true) && !matches!(self.bluetooth_change, Some(BluetoothChange::Pending(_))) && self.device(action.address).is_some_and(|d| d.connected != action.connect)
+    }
+
+    fn reconcile_bluetooth(&mut self, waiting_for_handle: bool) {
+        if let Some(BluetoothChange::Pending(action) | BluetoothChange::Failed(action)) = self.bluetooth_change {
+            if self.device(action.address).is_none_or(|d| !waiting_for_handle && d.connected == action.connect) {
+                self.bluetooth_change = None;
             }
         }
     }
@@ -72,9 +82,10 @@ pub enum Cmd {
     /// Look around for networks and devices.
     Scan,
     ScanBluetooth,
+    WatchBluetooth(bool),
     WifiPower(bool),
     BluetoothPower(bool),
-    DisconnectBluetooth(u64),
+    BluetoothDevice(BluetoothAction),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left.
     Check(String, u8),
@@ -217,6 +228,78 @@ fn profile(ssid: &str, password: &str) -> String {
     format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security>{security}</security></MSM></WLANProfile>")
 }
 
+#[derive(Default)]
+struct BluetoothWorker {
+    watching: bool,
+    deadline: Option<Instant>,
+    next_battery: Option<Instant>,
+    connecting: Option<Receiver<Result<Option<BluetoothLEDevice>>>>,
+    le: HashMap<u64, BluetoothLEDevice>,
+}
+
+impl BluetoothWorker {
+    fn begin(&mut self, action: BluetoothAction) {
+        let address = action.address;
+        if action.connect {
+            let (send, receive) = channel();
+            self.connecting = Some(receive);
+            self.deadline = Some(Instant::now() + Duration::from_secs(12));
+            crate::util::thread("bluetooth-connect", move || {
+                let _ = send.send(bluetooth::connect(address));
+            });
+        } else {
+            if let Some(device) = self.le.remove(&address) {
+                let _ = device.Close();
+            }
+            let wait = if bluetooth::disconnect(address).is_ok() { 4 } else { 0 };
+            self.deadline = Some(Instant::now() + Duration::from_secs(wait));
+        }
+    }
+
+    fn receive_link(&mut self, address: u64) {
+        let Some(receive) = &self.connecting else { return };
+        match receive.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(Some(device))) => {
+                self.le.insert(address, device);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.deadline = Some(Instant::now()),
+        }
+        self.connecting = None;
+    }
+
+    fn scan(&mut self, net: &mut Net) {
+        let now = Instant::now();
+        let refresh_battery = self.next_battery.is_none_or(|t| now >= t);
+        if let Ok(devices) = bluetooth::paired(&net.devices, refresh_battery) {
+            if refresh_battery {
+                self.next_battery = Some(now + Duration::from_secs(15));
+            }
+            net.devices = devices;
+        }
+        if let Some(BluetoothChange::Pending(action)) = net.bluetooth_change {
+            self.receive_link(action.address);
+            if self.deadline.is_some_and(|t| Instant::now() >= t) {
+                net.bluetooth_change = Some(BluetoothChange::Failed(action));
+                self.connecting = None;
+            }
+        }
+        // Windows may report a connection before the GATT request returns.
+        // Keep the receiver until we can take ownership of the device.
+        net.reconcile_bluetooth(self.connecting.is_some());
+        let pending = match net.bluetooth_change {
+            Some(BluetoothChange::Pending(action)) => Some(action.address),
+            _ => {
+                self.deadline = None;
+                self.connecting = None;
+                None
+            }
+        };
+        self.le.retain(|&address, _| pending == Some(address) || net.device(address).is_some_and(|d| d.connected));
+    }
+}
+
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -240,24 +323,23 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut net = Net::default();
         let mut last = None;
         let mut cmd = Cmd::ScanBluetooth;
-        let mut bluetooth_deadline = Instant::now();
+        let mut bluetooth = BluetoothWorker::default();
+        let mut next_scan = Instant::now();
         loop {
             let scan = matches!(cmd, Cmd::Scan);
-            let scan_bluetooth = matches!(cmd, Cmd::Scan | Cmd::ScanBluetooth | Cmd::BluetoothPower(_) | Cmd::DisconnectBluetooth(_));
+            let scan_bluetooth = matches!(cmd, Cmd::Scan | Cmd::ScanBluetooth | Cmd::WatchBluetooth(true) | Cmd::BluetoothPower(_) | Cmd::BluetoothDevice(_));
             match cmd {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
-                Cmd::DisconnectBluetooth(address) if net.bluetooth_connected(address) && !matches!(net.bluetooth_disconnect, Some(BluetoothDisconnect::Pending(_))) => {
-                    net.bluetooth_disconnect = Some(BluetoothDisconnect::Pending(address));
+                Cmd::WatchBluetooth(on) => {
+                    bluetooth.watching = on;
+                    bluetooth.next_battery = None;
+                }
+                Cmd::BluetoothDevice(action) if net.can_change(action) => {
+                    net.bluetooth_change = Some(BluetoothChange::Pending(action));
                     last = Some(net.clone());
                     post(net.clone());
-                    bluetooth_deadline = match bluetooth::disconnect(address) {
-                        Ok(()) => Instant::now() + Duration::from_secs(4),
-                        Err(error) => {
-                            eprintln!("Bluetooth disconnect failed: {error}");
-                            Instant::now()
-                        }
-                    };
+                    bluetooth.begin(action);
                 }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
@@ -301,23 +383,19 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
             }
             if net.bluetooth != Some(true) {
-                net.set_bluetooth_devices(vec![]);
-            } else if scan_bluetooth {
-                if let Ok(devices) = bluetooth::paired() {
-                    net.set_bluetooth_devices(devices);
-                }
-            }
-            if let Some(BluetoothDisconnect::Pending(address)) = net.bluetooth_disconnect {
-                if scan_bluetooth && Instant::now() >= bluetooth_deadline {
-                    net.bluetooth_disconnect = Some(BluetoothDisconnect::Failed(address));
-                }
+                net.devices.clear();
+                net.bluetooth_change = None;
+                bluetooth = BluetoothWorker { watching: bluetooth.watching, ..Default::default() };
+            } else if scan_bluetooth || (bluetooth.watching || bluetooth.deadline.is_some()) && Instant::now() >= next_scan {
+                bluetooth.scan(&mut net);
+                next_scan = Instant::now() + Duration::from_millis(500);
             }
             if last.as_ref() != Some(&net) {
                 last = Some(net.clone());
                 post(net.clone());
             }
-            cmd = if matches!(net.bluetooth_disconnect, Some(BluetoothDisconnect::Pending(_))) {
-                let wait = bluetooth_deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(800));
+            cmd = if net.bluetooth == Some(true) && (bluetooth.watching || bluetooth.deadline.is_some()) {
+                let wait = next_scan.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => Cmd::ScanBluetooth,
@@ -343,7 +421,7 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bluetooth, BluetoothDisconnect, Net};
+    use super::{Bluetooth, BluetoothAction, BluetoothChange, Net};
 
     #[test]
     fn names_cannot_break_the_profile() {
@@ -354,13 +432,26 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_disconnect_waits_for_the_selected_device() {
+    fn bluetooth_changes_wait_for_the_selected_device() {
         let device = |address, connected| Bluetooth { address: Some(address), connected, name: "AirPods Pro".into(), battery: None };
-        let mut net = Net { bluetooth_disconnect: Some(BluetoothDisconnect::Pending(1)), ..Net::default() };
-        net.set_bluetooth_devices(vec![device(1, true), device(2, false)]);
-        assert_eq!(net.bluetooth_disconnect, Some(BluetoothDisconnect::Pending(1)));
-        net.set_bluetooth_devices(vec![device(1, false), device(2, true)]);
-        assert_eq!(net.bluetooth_disconnect, None);
-        assert!(net.bluetooth_connected(2));
+        for connect in [true, false] {
+            let mut net = Net { bluetooth: Some(true), ..Net::default() };
+            let action = BluetoothAction { address: 1, connect };
+            net.devices = vec![device(1, !connect), device(2, !connect)];
+            assert!(net.can_change(action));
+            net.bluetooth_change = Some(BluetoothChange::Pending(action));
+            net.devices = vec![device(1, !connect), device(2, connect)];
+            net.reconcile_bluetooth(false);
+            assert_eq!(net.bluetooth_change, Some(BluetoothChange::Pending(action)));
+            assert!(!net.can_change(action));
+            net.devices = vec![device(1, connect), device(2, connect)];
+            net.reconcile_bluetooth(connect);
+            if connect {
+                assert_eq!(net.bluetooth_change, Some(BluetoothChange::Pending(action)));
+                net.reconcile_bluetooth(false);
+            }
+            assert_eq!(net.bluetooth_change, None);
+            assert!(!net.can_change(action));
+        }
     }
 }
