@@ -1,32 +1,34 @@
 # Changes
 
-What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Smooth: what they will notice, in plain words.
+Each version below supplies the release notes for SLOY.
 
 ## 1.0.0
 
-SLOY для Windows 11 позволяет собрать панель задач под свой рабочий день. Запустите таймер на 25 минут, переведите текст через DeepL и расположите два окна рядом. У каждого мода свои настройки в одном разделе.
+SLOY 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each display. Hover over an app for window previews, type `timer 10` in Start to set a countdown, or drag a screenshot straight into a chat.
 
-### С чего начать
+[Watch the taskbar tour](https://github.com/Peperoni21/sloy#readme) · [User guide](https://github.com/Peperoni21/sloy/blob/main/docs/USER-GUIDE.md) · [Русский](https://github.com/Peperoni21/sloy/blob/main/docs/RELEASE-1.0.ru.md)
 
-- **DeepL** переводит текст в отдельной панели. Включите мод и проверьте запрос на запуск помощника. Текст отправляется в DeepL по кнопке **Перевести**.
-- **Фокус** уже в комплекте. Включите его в **Настройки → Моды**, нажмите на таймер и выберите **Старт**. Для короткой задачи переключите интервал на пять минут.
-- **Яндекс Музыка** открывается по звезде. Включите «Мою волну» и сверните плеер. Воспроизведение продолжится в фоне.
-- **Окна** лежит в примерах. В **Настройки → Моды** нажмите **Открыть папку**. Скопируйте туда `examples/mods/window-tools` целиком, нажмите **Обновить** и проверьте запрос на управление окнами. Откройте панель мода над нужным приложением и выберите одну из шести команд.
+### Install on Windows 11 x64
 
-### Для авторов модов
+1. Download **SLOY-1.0.0-Win11-x64.zip** under **Assets** and extract the entire archive.
+2. Run `sloy.exe` and follow the setup wizard. Keep `mods` beside the executable. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
+3. Open **Settings → Mods** to enable the packages you want.
 
-Для первого мода достаточно `mod.toml` и `main.js`. API 1 поддерживает нативные кнопки, локальный HTML, внешние HTTPS-страницы и действия по нажатию. Для веб-панелей можно задать размер и включить загрузку при наведении.
+To try SLOY alongside the Windows taskbar and keep Windows shortcuts, run `.\sloy.exe --try` in PowerShell. Use `.\sloy.exe --restore` to bring back a hidden Windows taskbar.
 
-[Руководство по API 1](https://github.com/Peperoni21/sloy/blob/main/docs/MODS.md) · [Примеры](https://github.com/Peperoni21/sloy/tree/main/examples/mods)
+### Included mods
 
-### Установка и обновление
+- **DeepL** opens a translator on the bar. Review the helper permission, choose a language pair and press **Ctrl + Enter** to send the text to DeepL. The panel uses Russian labels.
+- **Focus** (`Фокус`) starts a 25-minute session. Choose the shorter interval for a five-minute timer.
+- **Yandex Music** opens from the star. Start My Wave and collapse the player to listen in the background.
 
-Скачайте архив **Win11-x64** в разделе **Assets** и распакуйте его целиком. Запустите `sloy.exe` и пройдите мастер настройки. Для DeepL, Яндекс Музыки и веб-панелей нужен Microsoft Edge WebView2 Runtime.
+To try **Window Tools**, copy `examples/mods/window-tools` into the directory shown under **Settings → Mods → Open folder**. Select **Refresh**, enable the mod and review its request to control windows. Confirm the target window's title before using a command.
 
-Для перехода с прежней версии скачайте полный архив и распакуйте его в новую папку. Проверьте список модов после обновления. Если какого-то пакета не хватает, скопируйте его из прежней установки в каталог, который открывается кнопкой **Открыть папку**. После изменения пакета SLOY может снова запросить разрешения.
+[Build a mod with API 1](https://github.com/Peperoni21/sloy/blob/main/docs/MODS.en.md) · [Examples](https://github.com/Peperoni21/sloy/tree/main/examples/mods)
 
-Для знакомства запустите `.\sloy.exe --try` из PowerShell. Штатная панель задач и горячие клавиши Windows останутся активными. Команда `.\sloy.exe --restore` вернёт скрытую панель Windows.
+### Upgrading
+
+Extract the new archive into a fresh folder. Check **Settings → Mods** and copy any missing custom packages from the previous installation into the folder shown by **Open folder**. SLOY may ask you to approve permissions again when a package changes.
 
 ## 0.5.6
 

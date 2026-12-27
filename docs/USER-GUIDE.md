@@ -1,10 +1,10 @@
 # SLOY 1.0 for Windows 11
 
-[Русский README](../README.md)
+[English README](../README.md) · [Русский README](README.ru.md)
 
 ![SLOY appearance settings, player, quick controls and taskbar](images/sloy-desktop.jpg)
 
-SLOY is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](../LIQUID-GLASS.md) a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
+SLOY is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](../LIQUID-GLASS.md), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
 
 > Download the [Windows 11 x64 release](https://github.com/Peperoni21/sloy/releases/latest) and extract the entire archive. Run `sloy.exe --try` to keep the Windows taskbar and shortcuts active while you explore SLOY.
 
@@ -16,7 +16,7 @@ Enable **DeepL** and review the permission to start its helper. The local panel 
 
 To try window controls, copy the [window-tools folder](../examples/mods/window-tools) from the examples into the directory shown by **Settings → Mods → Open folder**. Refresh the list, enable the package and review its request to control windows. Select an app, open the mod and check the title before choosing a command.
 
-For a custom panel, start with the [local HTML counter](../examples/mods/counter) or [HTTPS example](../examples/mods/web-example). The [API 1 guide](MODS.md) is in Russian. The [type definitions](smooth-mod.d.ts) describe the event and response formats.
+For a custom panel, start with the [local HTML counter](../examples/mods/counter) or [HTTPS example](../examples/mods/web-example). Start with the [API 1 tutorial](MODS.en.md) or read the [full reference in Russian](MODS.md). The [type definitions](smooth-mod.d.ts) describe the event and response formats.
 
 ## What it does
 
@@ -109,7 +109,7 @@ Drag the group to move it. When space runs out, select the count to see the rest
 
 Extract the full SLOY package. Keep `mods` beside `sloy.exe` and include `WebView2Loader.dll` for Windows GNU builds.
 
-**Settings → Mods** lets you toggle a package, change its options, review permissions and load new packages. See the [API guide](MODS.md), [editor types](smooth-mod.d.ts), [examples](../examples/mods) and [agent instructions](../AGENTS.md). Pass the folder path to `sloy.exe --check-mods <folder>` to validate its packages without running their code.
+**Settings → Mods** lets you toggle a package, change its options, review permissions and load new packages. See the [API guide](MODS.en.md), [editor types](smooth-mod.d.ts), [examples](../examples/mods) and [agent instructions](../AGENTS.md). Pass the folder path to `sloy.exe --check-mods <folder>` to validate its packages without running their code.
 
 The first launch opens a setup wizard with a desktop preview, a Yandex Music sign-in screen and Windows integration choices. Open **Settings → General → Setup wizard** to run it again. The same page has the sound switch.
 
@@ -185,7 +185,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 | [`crates/shell`](../crates/shell) | the program |
 
 [docs/DESIGN.md](DESIGN.md) explains how it works and why. [CONTRIBUTING.md](../CONTRIBUTING.md) says how to change it.
-The original project film and banner were made with code: see [`film`](../film).
+The original project film and banner were made with code. See [`film`](../film).
 
 ## Licence
 

@@ -1,77 +1,79 @@
 <p align="center">
-  <img src="docs/images/sloy-demo.gif" width="1080" alt="SLOY 1.0 для Windows 11. Включение мода «Фокус», запуск таймера и шесть команд мода «Окна».">
+  <strong>English</strong> · <a href="docs/README.ru.md">Русский</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Peperoni21/sloy/releases/latest"><img src="docs/images/download.png" alt="Скачать для Windows 11 x64" height="46"></a>&nbsp;
-  <a href="docs/MODS.md"><img src="docs/images/api.png" alt="Создать мод" height="46"></a>&nbsp;
-  <a href="examples/mods"><img src="docs/images/examples.png" alt="Примеры" height="46"></a>
+  <img src="docs/images/sloy-demo.gif" width="100%" alt="SLOY 1.0 taskbar tour. Preview windows, search from Start, set a timer, control music, browse clipboard history, adjust volume and translate with DeepL.">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Peperoni21/sloy/releases/latest"><img src="docs/images/download-en.png" alt="Download for Windows 11 x64" height="46"></a>&nbsp;
+  <a href="docs/USER-GUIDE.md"><img src="docs/images/guide-en.png" alt="User guide" height="46"></a>&nbsp;
+  <a href="docs/MODS.en.md"><img src="docs/images/api-en.png" alt="Build a mod" height="46"></a>
 </p>
 
 # SLOY 1.0
 
-**SLOY заменяет панель задач Windows 11.** Соберите на ней то, что нужно именно вам. Поставьте таймер рядом с часами, переведите текст в DeepL или добавьте свой мод из двух файлов.
+**SLOY replaces the Windows 11 taskbar.** Hover over an app to see its windows, click the album cover to control playback, or drag a screenshot from the bar into a chat. Arrange the controls on each display and add your own with JavaScript mods.
 
-[Первый запуск](#первый-запуск) · [Моды](#моды) · [Свой мод](#свой-мод) · [English guide](docs/USER-GUIDE.md)
+[Quick start](#quick-start) · [Taskbar tour](#taskbar-tour) · [Mods](#mods) · [Build from source](#build-from-source) · [Release notes](docs/RELEASE-1.0.md)
 
-## Первый запуск
+## Quick start
 
-1. Скачайте [архив для Windows 11 x64](https://github.com/Peperoni21/sloy/releases/latest) и распакуйте его целиком. Оставьте папку `mods` рядом с `sloy.exe`.
-2. Запустите `sloy.exe` и пройдите мастер настройки. Для Яндекс Музыки, DeepL и веб-панелей нужен Microsoft Edge WebView2 Runtime.
-3. Откройте **Настройки → Моды**, включите **Фокус** и нажмите на таймер в панели.
+1. Download the [Windows 11 x64 ZIP](https://github.com/Peperoni21/sloy/releases/latest) and extract the whole archive. Keep `mods` next to `sloy.exe`.
+2. Run `sloy.exe` and follow the setup wizard. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
+3. Open **Settings → Bar** to choose your displays and screen edge. Drag the groups of controls into place. Under **Appearance**, pick a theme, material and accent colour.
 
 > [!TIP]
-> Чтобы сначала попробовать SLOY со штатной панелью задач и горячими клавишами Windows, откройте PowerShell в распакованной папке и выполните `.\sloy.exe --try`. Команда `.\sloy.exe --restore` вернёт скрытую панель Windows.
+> Want to try SLOY alongside the Windows taskbar first? Open PowerShell in the extracted folder and run `.\sloy.exe --try`. Windows keeps its shortcuts in this mode. To bring back a hidden Windows taskbar, run `.\sloy.exe --restore`.
 
-## Моды
+## Taskbar tour
 
-**В комплекте** есть три мода. Их можно настроить по отдельности.
-
-| Мод | Что попробовать |
+| Try this | What you can do |
 | --- | --- |
-| [**DeepL**](mods/deepl) | Переводите текст в панели SLOY. При первом включении проверьте запрос на запуск помощника. Текст передаётся DeepL по кнопке **Перевести**. |
-| [**Фокус**](mods/focus) | Начните с 25 минут или включите короткий интервал на 5 минут. Перетащите таймер за заголовок туда, где удобнее следить за временем. |
-| [**Яндекс Музыка**](mods/yandex-music) | Откройте «Мою волну» по звезде и сверните плеер. Музыка продолжит играть. В настройках можно включить предзагрузку при наведении. |
+| Hover over an app · <kbd>Alt</kbd> + <kbd>Tab</kbd> | Preview open windows, drag one to another display or type to filter the switcher. |
+| <kbd>Win</kbd> | Search for apps and files, do a calculation or type `timer 10` to start a ten-minute countdown. |
+| Click the track title | Open Home for music, timers, your stash, notifications, to-dos and calendar. Click the cover for the mini player. |
+| <kbd>Win</kbd> + <kbd>V</kbd> | Find copied text, colours, files and pictures. Pin an item or drag a fresh screenshot straight from the bar. |
+| <kbd>Win</kbd> + <kbd>A</kbd> | Connect devices, adjust brightness and per-app volume, switch audio output or manage tray icons. |
+| Click a widget | Check the forecast, CPU, memory, disks, network, screen time, GitHub activity or AI usage limits. |
 
-### Добавьте «Окна» из примеров
+![SLOY on Windows 11 with the Appearance settings, mini player and Quick Settings open side by side](docs/images/sloy-desktop.jpg)
 
-1. В **Настройки → Моды** нажмите **Открыть папку**.
-2. Скопируйте туда целиком [`examples/mods/window-tools`](examples/mods/window-tools) из архива. Проверьте путь `mods/window-tools/mod.toml`.
-3. Нажмите **Обновить** и включите **Окна**. Проверьте запрос на управление окнами и выберите **Разрешить и включить**.
-4. Выберите окно приложения, откройте мод и сверьте заголовок. Нажмите **Слева** или **Справа**, чтобы занять половину экрана.
+[All shortcuts and settings →](docs/USER-GUIDE.md)
 
-Разрешение можно убрать кнопкой **Отозвать**. Если мод запускает EXE, разрешайте запуск только для пакетов от авторов, которым доверяете.
+## Mods
 
-## Свой мод
+Open **Settings → Mods** to enable the included packages, change their options and review permissions.
 
-Начните с папки `mods/<id>`. В `mod.toml` задайте имя, размещение и тип панели. В `main.js` опишите, как мод отвечает на события. Для обычного пакета пересобирать SLOY не нужно.
-
-| Задача | Тип панели | Рабочий пример |
-| --- | --- | --- |
-| Показать таймер или несколько кнопок | `native` | [Фокус](mods/focus/main.js) · [Окна](examples/mods/window-tools/main.js) |
-| Нарисовать собственный интерфейс | `html` | [Счётчик](examples/mods/counter) |
-| Открыть сайт в отдельном профиле | `web` | [Страница HTTPS](examples/mods/web-example) |
-| Выполнить действие по нажатию | `none` | [События и ответы](docs/MODS.md#события-и-ответы) |
-
-Для проверки пакетов без запуска их кода откройте PowerShell рядом с `sloy.exe`. Укажите путь к папке из **Настройки → Моды → Открыть папку**.
-
-```powershell
-$mods = Read-Host "Путь к папке модов"
-.\sloy.exe --check-mods $mods | Out-Host
-```
-
-[**Собрать первый мод по шагам →**](docs/MODS.md#первый-мод-за-несколько-минут) · [Справочник API 1](docs/MODS.md) · [Типы для редактора](docs/smooth-mod.d.ts)
-
-## Рабочий стол
-
-Выберите верхний или нижний край экрана, переставьте группы кнопок и настройте преломление света в стекле. Плеер, быстрые настройки и параметры оформления можно открыть рядом.
-
-![Тёмная тема SLOY с настройками Liquid Glass, плеером и панелью задач у нижнего края экрана](docs/images/sloy-desktop.jpg)
+| Included | Try it |
+| --- | --- |
+| [**DeepL**](mods/deepl) | Open the translator from the bar and choose a language pair. Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send the text to DeepL, then copy the result. Review the helper permission on first use. |
+| [**Focus**](mods/focus) | Start a 25-minute session or choose a five-minute interval. Drag the timer by its title to reposition it. |
+| [**Yandex Music**](mods/yandex-music) | Click the star, start My Wave and collapse the player. Music continues in the background. |
 
 <details>
-<summary><strong>Сборка из исходников</strong></summary>
+<summary><strong>See the DeepL panel</strong></summary>
 
-Для Windows 11 x64 понадобятся Rust 1.90 или новее, компоновщик и компилятор ресурсов Windows, PowerShell 7 и WebView2 Runtime. В сборке GNU положите `WebView2Loader.dll` рядом с EXE.
+The example below uses sample text. The included mod has Russian controls. Choose **Перевести** to translate and **Копировать** to copy.
+
+![An example translation from English to Russian in the DeepL mod](docs/images/deepl.png)
+
+</details>
+
+### Add a mod
+
+Copy the entire [Window Tools](examples/mods/window-tools) folder into the directory shown under **Settings → Mods → Open folder**. Refresh the list, enable the mod and review its request to control windows. Check the target window's title before choosing a command.
+
+### Build a mod
+
+Start with `mod.toml` for placement and settings and `main.js` for events. SLOY can draw native controls, host local HTML, open an HTTPS page or run an action on click. You can add a package without rebuilding the shell.
+
+[Build a counter in two files](docs/MODS.en.md) · [HTML example](examples/mods/counter) · [Web example](examples/mods/web-example) · [API types](docs/smooth-mod.d.ts)
+
+## Build from source
+
+Use Windows 11 x64, Rust 1.90 or later, a Windows linker and resource compiler, PowerShell 7 and WebView2 Runtime. For a GNU build, place `WebView2Loader.dll` next to the executable.
 
 ```powershell
 cargo test --locked --workspace
@@ -80,12 +82,10 @@ cargo build --locked --release --workspace
 ./target/release/sloy.exe --check-mods | Out-Host
 ```
 
-Готовые файлы появятся в `target/release`. В репозитории есть готовый помощник DeepL. Для сборки помощника из `source.zip` см. [инструкцию](docs/MODS.md#сборка-из-исходников). Команда `./packaging/Build-Mods.ps1 -Name SLOY-Local` создаст архив с программой, модами, документацией и исходниками.
-
-</details>
+The staged app is in `target/release`. To create a ZIP with the app, mods, documentation and sources, run `./packaging/Build-Mods.ps1 -Name SLOY-Local`. The repository includes the DeepL helper. When building from `source.zip`, copy the matching helper from the Windows archive into `mods/deepl/bin`. For a fresh build, run `./tools/deepl/build.ps1 -Sdk <path to the WebView2 SDK>`.
 
 ---
 
-[Лицензия GPL-3.0](LICENSE) · [Исходный проект Smooth](https://github.com/fursonek/smooth) · [Участие в разработке](CONTRIBUTING.md) · [Все релизы](https://github.com/Peperoni21/sloy/releases)
+Based on [Smooth](https://github.com/fursonek/smooth) · [GPL-3.0](LICENSE) · [Contributing](CONTRIBUTING.md) · [All releases](https://github.com/Peperoni21/sloy/releases)
 
-Библиотеки `motion`, `shapes` и `compose` доступны под MIT или Apache 2.0.
+The `motion`, `shapes` and `compose` libraries are available under MIT or Apache 2.0.
