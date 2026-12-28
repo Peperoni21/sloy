@@ -17,7 +17,7 @@ try {
     New-Item -ItemType Directory -Path $Temp | Out-Null
     $env:SMOOTH_TEST='1'
     $env:SMOOTH_TEST_MODS=(Resolve-Path (Join-Path $Distribution 'mods')).Path
-    $env:SMOOTH_TEST_WORKER=(Resolve-Path (Join-Path $Distribution 'sloy.exe')).Path
+    $env:SMOOTH_TEST_WORKER=(Resolve-Path (Join-Path $Distribution 'layers.exe')).Path
     $env:SMOOTH_TEST_BRIDGE=Join-Path $Temp 'fake.exe'
     $env:PATH="$Distribution;$env:PATH"
     & rustc --edition 2021 -C opt-level=s -C strip=debuginfo packaging/fixtures/mod-bridge.rs -o $env:SMOOTH_TEST_BRIDGE

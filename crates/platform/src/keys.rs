@@ -15,6 +15,7 @@ pub enum Key {
     Win,
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
+    Space(usize),
     Quick,
     Tray,
     Search,
@@ -35,6 +36,7 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 /// In CS2 only the Windows key on its own belongs to the replacement bar.
 pub static START_ONLY: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
+pub static SPACES: AtomicU32 = AtomicU32::new(0);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
@@ -77,6 +79,7 @@ struct Verdict {
     key: Option<Key>,
 }
 struct On {
+    spaces: u32,
     win: bool,
     start_only: bool,
     alt_tab: bool,
@@ -193,6 +196,14 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
+        let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL].into_iter().any(|key| self.down[key.0 as usize]);
+        if self.alt && !self.win && !self.shift && !ctrl && (0x31..=0x39).contains(&vk) {
+            let slot = (vk - 0x31) as usize;
+            if slot < on.spaces as usize {
+                self.alt_kept = true;
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Space(slot)) };
+            }
+        }
         if self.win {
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
@@ -252,6 +263,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let on = On {
+                    spaces: SPACES.load(Relaxed),
                     win: WIN.load(Relaxed),
                     start_only: START_ONLY.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
@@ -336,7 +348,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, start_only: false, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { spaces: 0, win: true, start_only: false, alt_tab: true, volume: true, clips: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -346,7 +358,7 @@ mod tests {
 
     #[test]
     fn cs2_only_takes_a_single_win_press() {
-        let game = On { win: false, start_only: true, alt_tab: false, volume: false, clips: false, switching: false };
+        let game = On { spaces: 0, win: false, start_only: true, alt_tab: false, volume: false, clips: false, switching: false };
         for win in [LWIN, VK_RWIN.0] {
             assert_eq!(Machine::default().step(win, false, &game), Verdict::default(), "a release without a press");
             let events = run(&mut Machine::default(), &game, &[(win, true), (win, true), (win, false)]);
@@ -383,6 +395,21 @@ mod tests {
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::App(2, false)) });
         assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
         assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
+    }
+    #[test]
+    fn workspace_shortcuts_only_take_enabled_numbers() {
+        let key = VK_2.0;
+        let chord = [(ALT, true), (key, true), (key, true), (key, false), (ALT, false)];
+        for spaces in [0, 1] {
+            assert!(run(&mut Machine::default(), &On { spaces, ..ALL }, &chord).iter().all(|v| *v == Verdict::default()));
+        }
+        let on = On { spaces: 2, ..ALL };
+        let result = run(&mut Machine::default(), &on, &chord);
+        assert_eq!(result[1], Verdict { swallow: true, mask: false, key: Some(Key::Space(1)) });
+        assert_eq!(result[2], Verdict { swallow: true, ..Default::default() });
+        assert!(result[3].swallow && result[4].mask);
+        let altgr = [(VK_LCONTROL.0, true), (VK_RMENU.0, true), (key, true), (key, false)];
+        assert!(run(&mut Machine::default(), &on, &altgr).iter().all(|v| *v == Verdict::default()));
     }
     #[test]
     fn what_was_copied() {
@@ -440,7 +467,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, start_only: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { spaces: 0, win: false, start_only: false, alt_tab: false, volume: false, clips: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

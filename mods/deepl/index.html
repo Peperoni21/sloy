@@ -278,7 +278,7 @@ async function encode(value) {
     return packed;
 }
 
-// SLOY rate-limits actions to one per 40 ms. Send the next packet only after its predecessor is acknowledged.
+// Layers rate-limits actions to one per 40 ms. Send the next packet only after its predecessor is acknowledged.
 function send(action) {
     clearTimeout(timer);
     timer = setTimeout(() => {

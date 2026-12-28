@@ -1,4 +1,4 @@
-// SLOY API 1 accepts action names of up to 48 characters and a 1024-byte body.
+// Layers API 1 accepts action names of up to 48 characters and a 1024-byte body.
 var request = null;
 var reply = "";
 var polling = false;
@@ -12,7 +12,7 @@ function readPart(offset) {
 
 function onEvent(e) {
     // The local document may already be rendered while the pointer is over the capsule.
-    // Start the remote page only when SLOY actually opens the panel.
+    // Start the remote page only when Layers actually opens the panel.
     if (e.type === "panel-open") {
         request = { op: "open", id: "load" + (++openings) };
         reply = "";

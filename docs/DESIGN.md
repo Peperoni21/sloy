@@ -1,4 +1,4 @@
-# How Smooth works
+# How Layers works
 
 This is the map: what the parts are, which rules hold them together, and the reasons that cannot be read from the code.
 
@@ -50,16 +50,21 @@ when Windows transparency is disabled. *Liquid* starts with the live brush and r
 Liquid shares one D3D11 pipeline between all monitors. The original Direct2D device still draws the text and icons. Each pane
 has its own compositor surface, with a viewport constrained to the atlas offset returned by BeginDraw. The shader in
 `crates/compose/src/liquid.hlsl` computes the normal of a rounded bevel, refracts a viewing ray and samples a mip pyramid.
-It draws the tint and highlights in the same pass. The original clip and springs continue to move independently in the compositor.
-During a morph only the lens needs intermediate frames. Static panes reuse their surfaces. A pointer glint can invalidate just
-the panes near the cursor. The wallpaper worker prepares the shader and a separate image for each screen.
+It preserves detail on the rim using a small filter and a directional reflection. As the short side grows from 56 to 180 DIPs,
+the interior blends into a separable Gaussian blur with a standard deviation of 26 DIPs. A pair of small FP16 textures belongs
+to the source and is shared by all panes on that monitor. A source change or a new DPI invalidates the blur. Moving the pointer
+only updates nearby lenses. The original clip and geometry springs continue to run independently in the compositor.
+The wallpaper worker prepares the shaders. Setup and Appearance render the same lens over a built-in illustration on the
+Direct2D device. The miniature has no desktop capture handle.
 
 The optional window source requests DXGI desktop duplication only after excluding the showing window from capture. The API
-supplies a full display resource. Smooth copies a padded bounding box for the visible panes, including their destinations.
+supplies a full display resource. Layers copies a padded bounding box for the visible panes, including their destinations.
 It skips pointer-only frames and unrelated damage. This mode polls without waiting, at intervals of 33 to 110 ms while visible.
-Suspending the display releases the capture and its exclusion. Failed capture falls back to wallpaper until the next opt-in.
-If drawing fails, the saved native brush is restored. Only tests and `--render` read shader output back from application images.
-For example, `smooth --render pill-music test.png ru liquid scale=3 refraction=0.65` uses a generated test pattern.
+An open panel requires 80 DIPs of padding for the blur. A narrow bar only needs 32 DIPs for the reflection. Suspending the
+display releases the capture and its exclusion. Failed capture falls back to wallpaper and retries after 0.3 to 30 seconds.
+If drawing fails, the saved native brush is restored. Only tests, the cost example and `--render` read shader output back
+from application images. For example, `layers.exe --render pill-music test.png ru liquid scale=3 refraction=0.65` uses a generated
+test pattern. See [Liquid Glass](LIQUID-GLASS.md) for measurements and test commands.
 
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).
@@ -165,7 +170,7 @@ goes, and a screenshot that nobody took flies back into the pill.
 2. The guard process waits for the main one to end, for whatever reason, and puts it back. It is started by an intermediate process that ends at once,
    so it does not belong to the process tree of the main one and “End process tree” does not reach it.
    If Explorer is down at that moment, the guard keeps trying for ten minutes.
-3. If both die, the next start (or `smooth --restore`) finds the file.
+3. If both die, the next start (or `layers.exe --restore`) finds the file.
 4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
 
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
@@ -190,17 +195,17 @@ reaches it), whether the pointer called it back, whether something of it is open
   unseen while the mouse turns the view.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,
   and the edge is easy to hit.
-- To notice windows that come close, Smooth listens to the end of every move, and to changes of place only from the thread of the window in
+- To notice windows that come close, Layers listens to the end of every move, and to changes of place only from the thread of the window in
   front: listened to globally, they are reported for everything that moves, the pointer included. A look every two seconds catches the rest.
 
 ### Full-screen CS2
 
-When Smooth replaces the taskbar and handles Win, a single Win press in CS2 opens Start. Other shortcuts stay with the game and Windows.
-Smooth waits for the game to minimise before taking focus and remembers the game window for Esc or another Win press.
+When Layers replaces the taskbar and handles Win, a single Win press in CS2 opens Start. Other shortcuts stay with the game and Windows.
+Layers waits for the game to minimise before taking focus and remembers the game window for Esc or another Win press.
 
-The desktop overlays keep their original size and AppBar registrations across temporary display modes. After a mode change, Smooth checks
+The desktop overlays keep their original size and AppBar registrations across temporary display modes. After a mode change, Layers checks
 the foreground CS2 window on the same display. If the screen and pointer bounds agree on a smaller size but the borderless client still
-matches the old desktop exactly, Smooth resizes the window once. The check leaves the video settings and pointer position alone.
+matches the old desktop exactly, Layers resizes the window once. The check leaves the video settings and pointer position alone.
 
 ## Moving windows
 
@@ -216,8 +221,8 @@ The live picture is moved, not registered again, or it would blink with every st
 
 ## Notification-area icons
 
-Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
-passes it on unchanged, so Explorer stays up to date and takes over without a gap when Smooth ends. The layout of those requests is
+Programs send their icons to the window of class `Shell_TrayWnd`. Layers has one of the same name in front of Explorer's, reads each request, and
+passes it on unchanged, so Explorer stays up to date and takes over without a gap when Layers ends. The layout of those requests is
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
 
@@ -246,7 +251,7 @@ Windows has a list of apps and a list of uninstallers, and nothing that ties one
 version, the program the entry shows as its icon, and the folder. A folder that holds several entries proves nothing, and two entries that fit equally
 well are none. Then, and for everything without an entry, the menu leads to *Installed apps* in the settings of Windows.
 
-Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Smooth does, and
+Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Layers does, and
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
 process means nothing. An app counts as gone when its entry is, and only then do its pins go.
 
@@ -255,13 +260,13 @@ process means nothing. An app counts as gone when its entry is, and only then do
 `shell/update.rs` checks the public GitHub release 40 seconds after startup and every six hours. `core/release.rs` accepts a stable version with a matching tag, URL, size and SHA-256 digest for `SLOY-Win11-x64.zip` or `SLOY-x.y.z-Win11-x64.zip` in `Peperoni21/sloy`. The digest checks the download against GitHub's metadata. Publishers with access to the repository control both.
 
 1. **Update now** prepares a restart. Automatic installation is opt-in. It caches the verified archive in the profile for this executable and checks the digest again on the next launch.
-2. The updater extracts the runtime files into `sloy.update/next` with Windows PowerShell and .NET ZIP support. The candidate must report the expected `SLOY x.y.z` and pass `--check-mods` with its own embedded Yandex Music files.
+2. The updater extracts the runtime files into `sloy.update/next` with Windows PowerShell and .NET ZIP support. The candidate must report the expected `Layers x.y.z` and pass `--check-mods` with its own embedded Yandex Music files.
 3. A copy of the old shell runs `--handover` after the original process exits. It backs up and replaces the bundled mod files, the loader and the executable. The helper waits up to 20 seconds for the new shell to start. On failure it restores the old files and restarts the previous version.
 4. The shell cleans up completed transactions. A failed version requires a manual retry. A change to a privileged mod still requires fresh consent.
 
 ## Files
 
-In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
+Layers stores its data in `%LOCALAPPDATA%\Layers` by default. It reuses older profiles in `%LOCALAPPDATA%\SLOY` or `%LOCALAPPDATA%\Smooth` if the Layers folder is missing. Set `SLOY_HOME` or its older alias `SMOOTH_HOME` to select a separate profile.
 
 | | |
 |---|---|
@@ -278,12 +283,12 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 ## Trying things
 
-- `smooth --try` starts beside the taskbar and takes no keys.
-- `smooth --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
+- `layers.exe --try` starts beside the taskbar and takes no keys.
+- `layers.exe --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
-- `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
+- `layers.exe --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
-- `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.
+- `SLOY_HOME` is the data folder. Two copies with different folders can run at once.
 - `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 

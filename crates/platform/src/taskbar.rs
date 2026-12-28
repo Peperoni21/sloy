@@ -56,7 +56,7 @@ fn state() -> u32 {
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) as u32 }
 }
 
-// Keep Explorer's own bottom reservation when the SLOY bar is on that
+// Keep Explorer's own bottom reservation when the Layers bar is on that
 // edge too. The AppBar will ask only for the remaining height.
 fn while_hidden(original: u32, share_bottom: bool) -> u32 {
     if share_bottom {

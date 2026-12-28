@@ -13,7 +13,7 @@ const MUSIC_JS: &str = include_str!("../../../../mods/yandex-music/main.js");
 const WAVE: &str = include_str!("../../../../mods/yandex-music/wave.js");
 
 pub fn directory() -> PathBuf {
-    std::env::current_exe().expect("Smooth executable").with_file_name("mods")
+    std::env::current_exe().expect("Layers executable").with_file_name("mods")
 }
 pub fn user_directory() -> PathBuf {
     util::data_dir().join("mods")
@@ -187,7 +187,7 @@ pub fn catalog(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &
     for m in local {
         let id = m.spec.id.clone();
         if id.as_str() == MUSIC {
-            errors.push(format!("{id} · встроенный мод загружается из папки SLOY"));
+            errors.push(format!("{id} · встроенный мод загружается из папки Layers"));
             continue;
         }
         cfg.mods.entry(id.clone()).or_default().in_profile = true;

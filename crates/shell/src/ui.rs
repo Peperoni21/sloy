@@ -177,6 +177,7 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    pub pinned: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -198,7 +199,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, pinned: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -244,6 +245,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.out.spots.last_mut().unwrap()
     }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
+        if self.pinned && matches!(act, Act::Close) {
+            // The close glyph is a separate visual so it can fade in over the live page.
+            return self.spot(r, smooth_core::i18n::tr("Close"), r.h / 2., act);
+        }
         self.p.icon(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
     }
@@ -279,32 +284,60 @@ impl<'a, 'p> Ui<'a, 'p> {
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
-    /// A fine track and a contrasting thumb within a full-height target.
+    pub fn liquid(&self) -> bool {
+        self.st.look.transparency && self.st.cfg.look.glass == smooth_core::config::Glass::Liquid
+    }
+
+    /// Liquid Glass uses a broad level indicator for brightness and sound.
+    /// The thumb and the pointer still share the normal rail endpoints.
+    fn glass_level(&self, r: Rect, x: f32) {
+        let c = self.c;
+        let track = r.center(r.w, 24.);
+        let ink = if c.dark { Color::WHITE.mix(c.accent, 0.10) } else { c.accent.mix(Color::BLACK, 0.10) };
+        let shade = Color::BLACK.alpha(if c.dark { 0.25 } else { 0.13 });
+        self.p.fill(track, 12., shade);
+        self.p.stroke(track, 12., 1., c.line);
+        let filled = rect(track.x, track.y, (x - track.x + 5.).min(track.w), track.h);
+        self.p.fill_gradient(filled, 12., &[(0., ink), (1., ink.alpha(0.88))], false);
+        let thumb = rect(x - 10., r.cy() - 14., 20., 28.);
+        self.p.fill(thumb.offset(0., 1.5), 10., Color::BLACK.alpha(0.19));
+        self.p.fill_gradient(thumb, 10., &[(0., Color::WHITE), (1., Color::WHITE.mix(c.accent, 0.15))], false);
+        self.p.stroke(thumb, 10., 1., Color::WHITE.alpha(0.78));
+    }
+
     pub fn slider(&mut self, r: Rect, value: f32, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
         let rail = slide.rail(r);
+        let x = rail.x + rail.w * v;
+        if self.liquid() && matches!(slide, Slide::Volume | Slide::Brightness(_)) {
+            self.glass_level(r, x);
+        } else {
+            self.fine_slider(rail, x, &slide);
+        }
+        let s = self.spot(r, label, r.h * 0.5, Act::Slide(slide));
+        s.role = Role::Slider;
+        s.glow = None;
+        s.value = v;
+    }
+
+    fn fine_slider(&self, rail: Rect, x: f32, slide: &Slide) {
         let (height, thumb) = match slide {
             Slide::Seek => (5.0, 5.5),
-            Slide::App(_) => (5.0, 6.5),
+            Slide::App(_) | Slide::PlayerVolume => (5.0, 6.5),
             _ => (8.0, 9.0),
         };
         let q = height / 2.0;
-        let x = rail.x + rail.w * v;
         let y = rail.cy();
         let c = self.c;
         self.p.fill(rect(rail.x - q, y - q, rail.w + height, height), q, c.text.alpha(if c.dark { 0.20 } else { 0.15 }));
-        if v > 0.0 {
-            let fill = rect(rail.x - q, y - q, rail.w * v + q, height);
+        if x > rail.x {
+            let fill = rect(rail.x - q, y - q, x - rail.x + q, height);
             self.p.fill_gradient(fill, q, &[(0.0, c.accent), (1.0, c.accent.mix(Color::WHITE, 0.22))], true);
         }
         self.p.circle(x, y + 1.0, thumb + 1.0, Color::BLACK.alpha(0.18));
         let knob = rect(x - thumb, y - thumb, thumb * 2.0, thumb * 2.0);
         self.p.fill_gradient(knob, thumb, &[(0.0, Color::WHITE), (1.0, Color::WHITE.mix(c.accent, 0.22))], false);
         self.p.stroke(knob, thumb, 1.0, Color::WHITE.alpha(0.8));
-        let s = self.spot(r, label, r.h * 0.5, Act::Slide(slide));
-        s.role = Role::Slider;
-        s.glow = None;
-        s.value = v;
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
         let q = (r.h * 0.5).min(16.0);

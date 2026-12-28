@@ -38,9 +38,9 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked --workspace
       - run: ./packaging/Build-Mods.ps1 -Name SLOY-Win11-x64
-      - run: ./out/SLOY-Win11-x64/sloy.exe --check-mods | Out-Host
-      - run: target\release\sloy.exe --version
+      - run: ./out/SLOY-Win11-x64/layers.exe --check-mods | Out-Host
+      - run: target\release\layers.exe --version
       - uses: actions/upload-artifact@v4
         with:
-          name: sloy-x64
+          name: Layers-x64
           path: out/SLOY-Win11-x64.zip

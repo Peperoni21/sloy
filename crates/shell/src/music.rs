@@ -76,7 +76,7 @@ impl App {
         if game.is_some() && self.waiting(Tick::MusicCool) {
             self.hover_music(false);
         }
-        let open = self.panel().is_some_and(|p| *p == What::Music || views::welcome::is_sign_in(p));
+        let open = self.shown.showing(&What::Music) || self.panel().is_some_and(views::welcome::is_sign_in);
         // A silent segment may not set IsDocumentPlayingAudio.
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing && std::path::Path::new(&t.app).file_name().is_some_and(|name| name.eq_ignore_ascii_case("msedgewebview2.exe")));
         self.music.release_if_idle(Instant::now(), game, open || playing, |pid| util::process_path(pid).is_some_and(|path| is_cs2(&path)));
@@ -101,7 +101,7 @@ impl App {
     }
 
     pub fn hover_music(&mut self, over: bool) {
-        if !over || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.pill_star() || !self.st.mods.music_option("preload") {
+        if !over || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.mods.music() || !self.st.mods.music_option("preload") {
             self.cancel(Tick::MusicHover);
             self.cancel(Tick::MusicPrime);
             self.cancel(Tick::MusicCool);
@@ -120,15 +120,15 @@ impl App {
     }
 
     pub fn prime_music(&mut self) {
-        if !self.st.pill_star() || !self.st.mods.music_option("preload") {
+        if !self.st.mods.music() || !self.st.mods.music_option("preload") {
             return;
         }
         let Some((win, crate::overlay::Slot::Bar(Island::Pill), _)) = self.hover else { return };
-        if self.music_fold.is_some() || matches!(self.panel(), Some(What::Music | What::Welcome(_))) || self.st.wins.iter().any(|w| is_cs2(&w.exe)) {
+        if self.music_fold.is_some() || self.shown.showing(&What::Music) || matches!(self.panel(), Some(What::Welcome(_))) || self.st.wins.iter().any(|w| is_cs2(&w.exe)) {
             return;
         }
         let Some(screen) = self.screens.iter().find(|s| s.input == win) else { return };
-        if !screen.surface(crate::overlay::Slot::Bar(Island::Pill)).is_some_and(|s| s.what == What::Island(Island::Pill)) {
+        if !self.st.pill_star(screen.m.id) || !screen.surface(crate::overlay::Slot::Bar(Island::Pill)).is_some_and(|s| s.what == What::Island(Island::Pill)) {
             return;
         }
         let (w, h) = views::music::size(&self.st, &self.gfx.shared, screen.ctx);
@@ -189,10 +189,12 @@ impl App {
         if self.music_fold.is_some() {
             return;
         }
-        let target = self.shown.panel.as_ref().and_then(|p| {
+        let pinned = self.shown.pin_for(&What::Music);
+        let active = self.shown.panel.as_ref().filter(|p| p.what == What::Music || views::welcome::is_sign_in(&p.what)).or_else(|| pinned.map(|pin| &pin.panel));
+        let target = active.and_then(|p| {
             use crate::overlay::Slot;
             let (slot, bounds): (_, fn(Rect) -> Rect) = match p.what {
-                What::Music => (Slot::music(&self.st), views::music::body),
+                What::Music => (pinned.map_or_else(|| Slot::music(&self.st), |pin| pin.slot), views::music::body),
                 What::Welcome(SetupStep::SignIn) => (Slot::Sheet, views::welcome::sign_in_area),
                 _ => return None,
             };
@@ -202,15 +204,17 @@ impl App {
             let body = surface::px(r, screen.scale);
             let origin = surface::px(panel.rect, screen.scale);
             let host = panel.page.music_host.clone()?;
-            Some((screen.input, body, screen.scale, panel.glass.settles_at(), host, body.offset(-origin.x, -origin.y)))
+            Some((screen, slot, body, panel.glass.settles_at(), host, body.offset(-origin.x, -origin.y)))
         });
-        let Some((parent, area, scale, ready_at, host, local)) = target else {
+        let Some((screen, slot, area, ready_at, host, local)) = target else {
             self.cancel(Tick::Music);
             self.cancel(Tick::MusicLight);
             self.music.hide();
             return;
         };
+        let (parent, scale) = (screen.input, screen.scale);
         let Some(p) = &self.music.0 else { return };
+        p.detachable.set(active.is_some_and(|panel| panel.what == What::Music));
         if p.phase.get() == Phase::Ready {
             if p.placed.get().is_some_and(|(input, _, _)| input != parent) {
                 self.music.hide();
@@ -234,7 +238,7 @@ impl App {
                 }
                 return;
             }
-            if p.present(parent, area, scale).is_err() {
+            if p.present_in(screen, slot, area).is_err() {
                 p.status(Phase::Failed);
             } else if !self.waiting(Tick::MusicLight) {
                 self.sample_music_light();
@@ -247,11 +251,12 @@ impl App {
     pub fn sample_music_light(&mut self) {
         let Some(p) = &self.music.0 else { return };
         let Some((parent, _, _)) = p.placed.get() else { return };
-        if p.phase.get() != Phase::Ready || self.panel() != Some(&What::Music) {
+        if p.phase.get() != Phase::Ready || !self.shown.showing(&What::Music) || !p.detachable.get() {
             return;
         }
         let Some(screen) = self.screens.iter().find(|s| s.input == parent) else { return };
-        let Some(light) = screen.surface(crate::overlay::Slot::music(&self.st)).and_then(|s| s.page.reflection.as_ref()) else { return };
+        let slot = self.shown.pin_for(&What::Music).map_or_else(|| crate::overlay::Slot::music(&self.st), |pin| pin.slot);
+        let Some(light) = screen.surface(slot).and_then(|s| s.page.reflection.as_ref()) else { return };
         let Some(web) = p.controller().and_then(|c| unsafe { c.CoreWebView2().ok() }) else { return };
         let delay = light.sample(&web).unwrap_or(800);
         self.after(Tick::MusicLight, delay);
@@ -262,7 +267,7 @@ impl App {
             return;
         }
         self.st.music_failed = self.music.0.as_ref().is_none_or(|p| p.phase.get() == Phase::Failed);
-        if self.panel().is_some_and(|p| *p == What::Music || views::welcome::is_sign_in(p)) {
+        if self.shown.showing(&What::Music) || self.panel().is_some_and(views::welcome::is_sign_in) {
             self.dirty |= views::topic::VIEW;
         }
     }
@@ -280,7 +285,9 @@ struct Player {
     phase: Cell<Phase>,
     view: RefCell<Option<ICoreWebView2Controller>>,
     placed: Cell<Option<(isize, Rect, f32)>>,
+    occlusion: RefCell<Vec<win::RoundBox>>,
     visible: Cell<bool>,
+    detachable: Cell<bool>,
     hover: Cell<Option<Instant>>,
     prime: Cell<Option<(Rect, f64)>>,
     last_frame: RefCell<Option<Rc<fold::Still>>>,
@@ -340,7 +347,7 @@ impl Player {
         // This is a clipping container *inside* the existing bar. It has no
         // desktop position, title bar, activation policy or independent life.
         let hwnd = unsafe { CreateWindowExW(WS_EX_NOPARENTNOTIFY, w!("STATIC"), w!(""), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(host), None, None, None)? };
-        Ok(Rc::new(Self {
+        let player = Rc::new(Self {
             extension: std::cell::OnceCell::new(),
             live: std::cell::OnceCell::new(),
             hwnd,
@@ -349,11 +356,15 @@ impl Player {
             phase: Cell::new(Phase::Loading),
             view: RefCell::new(None),
             placed: Cell::new(None),
+            occlusion: RefCell::default(),
             visible: Cell::new(false),
+            detachable: Cell::new(false),
             hover: Cell::new(None),
             prime: Cell::new(None),
             last_frame: RefCell::default(),
-        }))
+        });
+        live::watch(&player)?;
+        Ok(player)
     }
 
     fn wake(&self, c: &ICoreWebView2Controller) -> Result<()> {
@@ -445,11 +456,28 @@ impl Player {
             }
             self.placed.set(next);
             SetWindowPos(self.hwnd, Some(HWND_TOP), area.x as i32, area.y as i32, w, h, SWP_NOACTIVATE)?;
-            win::region(util::id(self.hwnd), &[(0, 0, w - 1, h - 1, (views::music::RADIUS * scale).round() as i32)]);
+            self.occlusion.borrow_mut().clear();
+            self.clip(area, scale, &[]);
             let dip = area.w as f64 * 96.0 / GetDpiForWindow(self.hwnd).max(96) as f64;
             c.NotifyParentWindowPositionChanged()?;
             c.SetBoundsAndZoomFactor(RECT { right: w, bottom: h, ..Default::default() }, if self.extension.get().is_some() { 1.0 } else { (dip / 1080.0).clamp(0.42, 1.0) })?;
             c.SetIsVisible(true)?;
+        }
+        Ok(())
+    }
+
+    fn clip(&self, area: Rect, scale: f32, holes: &[win::RoundBox]) {
+        let radius = if self.extension.get().is_some() { views::extensions::WEB_RADIUS } else { views::music::RADIUS };
+        let bounds = (0, 0, area.w as i32 - 1, area.h as i32 - 1, (radius * scale).round() as i32);
+        win::region_except(util::id(self.hwnd), &[bounds], holes);
+    }
+
+    fn present_in(&self, screen: &crate::overlay::Overlay, slot: crate::overlay::Slot, area: Rect) -> Result<()> {
+        self.present(screen.input, area, screen.scale)?;
+        let holes = screen.web_occlusion(slot, area);
+        if holes != *self.occlusion.borrow() {
+            self.clip(area, screen.scale, &holes);
+            self.occlusion.replace(holes);
         }
         Ok(())
     }
@@ -528,7 +556,7 @@ impl Player {
                 let Some(p) = weak.upgrade() else { return Ok(()) };
                 let live = result.and_then(|_| controller.ok_or_else(|| Error::from(E_FAIL))).and_then(|web| {
                     let c = web.cast::<ICoreWebView2Controller>()?;
-                    match live::Live::new(&p, &compositor, web) {
+                    match live::Live::new(&compositor, web) {
                         Ok(layer) => {
                             let _ = p.live.set(layer);
                             Ok(c)
@@ -718,6 +746,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        live::forget(self.hwnd);
         self.live.take();
         unsafe {
             if let Some(c) = self.view.take() {
@@ -780,6 +809,7 @@ mod tests {
         assert_eq!(app.st.cfg.look.glass, Glass::Liquid);
         let transparent = app.st.look.transparency;
         if transparent {
+            press(&mut app, tr("Glass options"))?;
             press(&mut app, tr("Windows and wallpaper"))?;
             assert!(app.st.cfg.look.refract_windows);
             press(&mut app, tr("Wallpaper only"))?;
@@ -788,8 +818,15 @@ mod tests {
             app.slide_to(&crate::state::Slide::Refraction, 0.43);
         }
         press(&mut app, tr("Light"))?;
-        press(&mut app, tr("Top"))?;
         assert_eq!(app.panel(), Some(&What::Welcome(SetupStep::Appearance)));
+        press(&mut app, tr("Continue"))?;
+        assert_eq!(app.panel(), Some(&What::Welcome(SetupStep::Panel)));
+        press(&mut app, tr("Compact"))?;
+        assert_eq!((app.st.cfg.bar.span, app.st.cfg.bar.height, app.st.cfg.bar.icon_size), (76., 34., 22.));
+        press(&mut app, tr("Top"))?;
+        press(&mut app, tr("Back"))?;
+        press(&mut app, tr("Continue"))?;
+        assert_eq!(app.st.cfg.bar.height, 34.);
         assert_eq!(app.st.cfg.look.theme, Theme::Light);
         assert_eq!(app.st.cfg.bar.edge, Edge::Top);
         press(&mut app, tr("Continue"))?;
@@ -831,7 +868,7 @@ mod tests {
         app.close(false);
         assert!(!app.st.cfg.general.setup_complete);
         app.open(What::Welcome(SetupStep::Windows), None, None);
-        press(&mut app, tr("Start using SLOY"))?;
+        press(&mut app, tr("Start using Layers"))?;
         assert!(app.panel().is_none());
         let cfg = Config::load(&path);
         assert!(cfg.general.setup_complete);
@@ -843,6 +880,7 @@ mod tests {
             assert_eq!(cfg.look.refraction, 0.43);
         }
         assert_eq!(cfg.bar.edge, Edge::Top);
+        assert_eq!((cfg.bar.span, cfg.bar.height, cfg.bar.icon_size, cfg.bar.app_width), (76., 34., 22., 88.));
         assert!(!cfg.mods["yandex-music"].options["preload"]);
         Ok(())
     }

@@ -299,6 +299,40 @@ fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
 
+pub fn work_area(monitor: isize) -> Option<Rect> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut info).as_bool().then(|| from(info.rcWork)) }
+}
+
+/// Use the visible bounds for layout, keeping invisible resize borders out
+/// of the saved proportions. Skip minimized windows and full-screen games.
+pub fn position(h: isize) -> Option<(Rect, bool)> {
+    unsafe {
+        let w = hwnd(h);
+        if IsIconic(w).as_bool() || !IsWindowVisible(w).as_bool() || fullscreen(h).is_some() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let [l, t, right, bottom] = frame_edges(w, r);
+        let area = from(r);
+        Some((rect(area.x + l, area.y + t, area.w - l - right, area.h - t - bottom), IsZoomed(w).as_bool()))
+    }
+}
+
+pub fn restore_position(h: isize, monitor: isize, seen: Rect, maximized: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        if GetWindowRect(w, &mut r).is_err() || fullscreen(h).is_some() {
+            return false;
+        }
+        let [l, t, right, bottom] = frame_edges(w, r);
+        let place = rect(seen.x - l, seen.y - t, seen.w + l + right, seen.h + t + bottom);
+        move_to(h, &Landing { monitor, seen, place, maximized })
+    }
+}
+
 /// Bound to the app that had focus before a native mod panel opened.
 /// The script never sees window handles, process IDs, or the caption.
 pub struct WindowTarget {
@@ -697,7 +731,7 @@ mod tests {
     #[ignore = "uses a private, hidden Win32 test window on the desktop"]
     fn mod_window_layout_moves_only_the_test_window() -> Result<()> {
         unsafe {
-            let w = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("SLOY layout test"), WS_OVERLAPPEDWINDOW, 20, 20, 420, 300, None, None, None, None)?;
+            let w = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Layers layout test"), WS_OVERLAPPEDWINDOW, 20, 20, 420, 300, None, None, None, None)?;
             assert!(WindowTarget::capture(id(w)).is_none());
             for action in [WindowAction::SnapLeft, WindowAction::SnapRight, WindowAction::Center] {
                 let l = window_layout(w, action).unwrap();

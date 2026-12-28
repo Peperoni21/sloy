@@ -1,11 +1,11 @@
 //! First run and the setup wizard reopened from Settings.
-use super::{appearance, music};
+use super::{appearance, music, settings};
 use crate::mods::{package::MUSIC, Action};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Bitmap;
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Edge, Glass, Lang, Theme};
+use smooth_core::config::{Edge, Glass, Lang, LiquidPreset, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -23,6 +23,7 @@ pub fn title(step: SetupStep) -> &'static str {
     match step {
         SetupStep::Splash | SetupStep::Intro => tr("Welcome"),
         SetupStep::Appearance => tr("Appearance"),
+        SetupStep::Panel => tr("Bar"),
         SetupStep::Music | SetupStep::SignIn => tr("Yandex Music"),
         SetupStep::Windows => "Windows",
     }
@@ -31,9 +32,8 @@ pub fn title(step: SetupStep) -> &'static str {
 pub fn size(ctx: Ctx, step: SetupStep) -> (f32, f32) {
     let (w, h): (f32, f32) = match step {
         SetupStep::SignIn => (940.0, 680.0),
-        SetupStep::Appearance => (816.0, 606.0),
-        SetupStep::Windows => (816.0, 472.0),
-        _ => (816.0, 546.0),
+        SetupStep::Splash | SetupStep::Intro => (836., 562.),
+        _ => (836., 610.),
     };
     (w.min(ctx.w - 24.0), h.min(ctx.h - 36.0))
 }
@@ -47,7 +47,7 @@ pub fn sign_in_area(a: Rect) -> Rect {
     rect(a.x + 18.0, a.y + 120.0, a.w - 36.0, a.h - 184.0)
 }
 
-fn artwork(st: &State) -> Option<&Bitmap> {
+pub(super) fn artwork(st: &State) -> Option<&Bitmap> {
     st.welcome_art.get_or_init(|| smooth_platform::image::decode(include_bytes!("../../res/welcome.png"), 1600).ok().map(|px| Bitmap::new(px.w, px.h, px.bgra))).as_deref()
 }
 
@@ -69,28 +69,37 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     mark(ui, top.cut_left(26.0).center(23.0, 23.0));
     top.cut_left(6.0);
     ui.icon_button(top.cut_right(30.0), g::CLOSE, tr("Close"), if step == SignIn { step.next() } else { Act::Close });
-    ui.text(smooth_core::APP, top, 17.0, 800, c.text);
-    a.cut_top(12.0);
-    let trail = a.cut_top(32.0);
-    for (item, cell) in [Intro, Appearance, Music, Windows].into_iter().zip(trail.columns(4, 8.0)) {
-        let on = item == step || item == Music && step == SignIn;
-        ui.p.fill(cell, 10.0, if on { c.accent.alpha(if c.dark { 0.19 } else { 0.12 }) } else { c.well });
-        ui.center(title(item), cell.inset(4.0, 0.0), 11.5, if on { 750 } else { 550 }, if on { c.text } else { c.dim });
-        ui.spot(cell, title(item), 10.0, if on { Act::None } else { Act::Open(What::Welcome(item)) }).role = Role::Radio(on);
+    let steps = [Intro, Appearance, Panel, Music, Windows];
+    let index = steps.iter().position(|&s| s == step).unwrap_or(3);
+    ui.text(smooth_core::APP, top, 17., 800, c.text);
+    ui.right(&format!("{}  {} / {}", tr("Step"), index + 1, steps.len()), top.inset(14., 0.), 12.5, 550, c.dim);
+    a.cut_top(10.);
+    let trail = a.cut_top(34.);
+    for (i, (item, cell)) in steps.into_iter().zip(trail.columns(steps.len(), 7.)).enumerate() {
+        let on = i == index;
+        let ink = if on { c.text } else { c.dim };
+        let label = if item == Music { tr("Music") } else { title(item) };
+        let name = if cell.w < 105. { (i + 1).to_string() } else { label.to_owned() };
+        ui.center(&name, cell.inset(2., 3.).offset(0., -3.), 12.5, if on { 740 } else { 500 }, ink);
+        ui.p.fill(rect(cell.x, cell.bottom() - 3., cell.w, 3.), 1.5, if on { c.accent } else { c.line });
+        let spot = ui.spot(cell, label, 9., if on { Act::None } else { Act::Open(What::Welcome(item)) });
+        spot.role = Role::Radio(on);
+        spot.tip = Some(label.into());
     }
     a.cut_top(12.0);
     let mut foot = a.cut_bottom(38.0);
     a.cut_bottom(12.0);
     ui.p.fill(rect(foot.x, foot.y - 7.0, foot.w, 1.0), 0.0, c.line);
     let next = match step {
-        Windows => tr("Start using SLOY"),
+        Windows => tr("Start using Layers"),
         SignIn => tr("Back to setup"),
         _ => tr("Continue"),
     };
     let next_width = (ui.p.measure(next, 13.0, 600) + 32.0).max(116.0).min(foot.w * 0.54);
     if let Some(back) = match step {
         Appearance => Some(Intro),
-        Music => Some(Appearance),
+        Panel => Some(Appearance),
+        Music => Some(Panel),
         Windows => Some(Music),
         _ => None,
     } {
@@ -122,8 +131,9 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
         let content = match step {
             Intro => intro_height(a.w) + 140.0,
             Appearance => look_height(ui, a.w),
+            Panel => panel_height(ui),
             Music => 366.0,
-            Windows => 286.0,
+            Windows => 392.0,
             Splash | SignIn => unreachable!(),
         };
         ui.out.body = Some((a, content));
@@ -135,6 +145,7 @@ pub fn body(ui: &mut Ui, step: SetupStep) {
     match step {
         SetupStep::Intro => intro(ui, &mut area),
         SetupStep::Appearance => look(ui, &mut area),
+        SetupStep::Panel => panel(ui, &mut area),
         SetupStep::Music => yandex(ui, &mut area),
         SetupStep::Windows => windows(ui, &mut area),
         SetupStep::Splash | SetupStep::SignIn => {}
@@ -149,7 +160,7 @@ fn intro(ui: &mut Ui, a: &mut Rect) {
     let width = a.w;
     let r = a.cut_top(intro_height(width));
     let p = &ui.p;
-    let time = ui.st.intro_started.filter(|_| ui.st.look.animations).map_or(1.0, |t| (t.elapsed().as_secs_f32() / INTRO_TIME.as_secs_f32()).min(1.0));
+    let time = ui.st.intro_started.filter(|_| ui.st.animations()).map_or(1.0, |t| (t.elapsed().as_secs_f32() / INTRO_TIME.as_secs_f32()).min(1.0));
     let ease = |v: f32| 1.0 - (1.0 - v.clamp(0.0, 1.0)).powi(3);
     let image = ease(time / 0.82);
     let reveal = ease((time - 0.12) / 0.88);
@@ -163,7 +174,7 @@ fn intro(ui: &mut Ui, a: &mut Rect) {
     let start = r.y + r.h * 0.19 + 10.0 * (1.0 - reveal);
     let x = r.x + if width < 480.0 { 18.0 } else { 26.0 };
     ui.text(smooth_core::APP, rect(x, start, w, 62.0), if width < 500.0 { 44.0 } else { 56.0 }, 825, Color::WHITE.alpha(reveal));
-    ui.para(tr("Your Windows desktop with glass islands, music and mods."), rect(x + 2.0, start + 65.0, w - 4.0, 60.0), 15.0, rgb(0xdcdff9).alpha(reveal));
+    ui.para(tr("Choose your language, then set up the desktop. You can change any choice later."), rect(x + 2.0, start + 65.0, w - 4.0, 60.0), 15.0, rgb(0xdcdff9).alpha(reveal));
     a.cut_top(14.0);
 
     let lang = ui.st.cfg.general.language;
@@ -200,12 +211,12 @@ fn liquid_height(ui: &Ui, width: f32) -> f32 {
         return 58.0;
     }
     let rows = if width < COMPACT_LOOK { 192.0 } else { 107.0 };
-    rows + if ui.st.liquid_warning.is_some() { 40.0 } else { 0.0 }
+    rows + 63.0 + if ui.st.liquid_warning.is_some() { 40.0 } else { 0.0 }
 }
 
 fn look_height(ui: &Ui, width: f32) -> f32 {
-    let controls = if width < COMPACT_LOOK { 196.0 } else { 60.0 };
-    42.0 + 126.0 + 10.0 + 60.0 + 8.0 + liquid_height(ui, width) + controls
+    let extra = if ui.st.cfg.look.glass == Glass::Liquid { 50. + if ui.st.setup_glass { liquid_height(ui, width) } else { 0. } } else { 0. };
+    354. + extra + if width < COMPACT_LOOK { 68. } else { 0. }
 }
 
 fn liquid(ui: &mut Ui, mut area: Rect) {
@@ -218,6 +229,8 @@ fn liquid(ui: &mut Ui, mut area: Rect) {
     area.cut_bottom(8.0);
     ui.card(area);
     let mut inner = area.inset(14.0, 8.0);
+    let presets = [("Layers", LiquidPreset::Layers), ("Smooth", LiquidPreset::Smooth)];
+    group(ui, inner.cut_top(63.), "Glass preset", &presets.map(|(label, value)| choice(label, look.liquid_preset, value, |c, v| c.look.liquid_preset = v)));
     let mut row = inner.cut_top(57.0);
     let modes = [(tr("Wallpaper only"), false), (tr("Windows and wallpaper"), true)];
     let source = if compact { row } else { row.cut_left((row.w - 24.0) / 2.0) };
@@ -235,7 +248,7 @@ fn liquid(ui: &mut Ui, mut area: Rect) {
     ui.text(label, top, 12.5, 700, ui.c.dim);
     ui.slider(strength.inset(0.0, 2.0), look.refraction, label, Slide::Refraction);
     inner.cut_top(6.0);
-    ui.para(tr("Window refraction captures the display and hides SLOY from screen recordings."), inner.cut_top(if compact { 42.0 } else { 20.0 }), 11.5, ui.c.dim);
+    ui.para(tr("Window refraction captures the display and hides Layers from screen recordings."), inner.cut_top(if compact { 42.0 } else { 20.0 }), 11.5, ui.c.dim);
     if let Some(message) = ui.st.liquid_warning {
         ui.para(tr(message), inner, 11.5, ui.c.warn);
     }
@@ -243,33 +256,22 @@ fn liquid(ui: &mut Ui, mut area: Rect) {
 
 fn look(ui: &mut Ui, a: &mut Rect) {
     let compact = a.w < COMPACT_LOOK;
-    ui.text(tr("Make the bar yours"), a.cut_top(42.0), if compact { 21.0 } else { 26.0 }, 800, ui.c.text);
-    appearance::desktop(ui, a.cut_top(126.0));
-    a.cut_top(10.0);
+    ui.text(tr("Choose your style"), a.cut_top(42.), if compact { 21. } else { 26. }, 770, ui.c.text);
+    appearance::desktop(ui, a.cut_top(152.));
+    a.cut_top(11.);
     let cfg = &ui.st.cfg;
     let theme = [(tr("Dark"), Theme::Dark), (tr("Light"), Theme::Light), (tr("Like Windows"), Theme::Auto)];
     let glass = appearance::materials();
-    let edge = [(tr("Top"), Edge::Top), (tr("Bottom"), Edge::Bottom)];
-    group(ui, a.cut_top(60.0), "Material", &glass.map(|(v, l)| choice(l, cfg.look.glass, v, |c, t| c.look.glass = t)));
-    a.cut_top(8.0);
-    if cfg.look.glass == Glass::Liquid {
-        liquid(ui, a.cut_top(liquid_height(ui, a.w)));
-    }
-    let mut row = a.cut_top(60.0);
-    let (theme_row, edge_row, mut accent_row) = if compact {
-        a.cut_top(8.0);
-        let edge_row = a.cut_top(60.0);
-        a.cut_top(8.0);
-        (row, edge_row, a.cut_top(60.0))
+    let mut row = a.cut_top(60.);
+    let mut accent_row = if compact {
+        a.cut_top(8.);
+        a.cut_top(60.)
     } else {
-        let accent = row.cut_right(200.0);
-        row.cut_right(16.0);
-        let theme = row.cut_left(row.w * 0.58);
-        row.cut_left(16.0);
-        (theme, row, accent)
+        let accent = row.cut_right(200.);
+        row.cut_right(24.);
+        accent
     };
-    group(ui, theme_row, "Theme", &theme.map(|(l, v)| choice(l, cfg.look.theme, v, |c, t| c.look.theme = t)));
-    group(ui, edge_row, "Place on the screen", &edge.map(|(l, v)| choice(l, cfg.bar.edge, v, |c, e| c.bar.edge = e)));
+    group(ui, row, "Theme", &theme.map(|(l, v)| choice(l, cfg.look.theme, v, |c, t| c.look.theme = t)));
     ui.text(tr("Accent"), accent_row.cut_top(22.0), 12.5, 700, ui.c.dim);
     let colors = [
         ("", tr("Automatic"), ui.st.accent),
@@ -292,6 +294,61 @@ fn look(ui: &mut Ui, a: &mut Rect) {
         spot.role = Role::Radio(selected);
         spot.tip = Some(name.into());
     }
+    a.cut_top(10.);
+    group(ui, a.cut_top(60.), "Material", &glass.map(|(v, l)| choice(l, cfg.look.glass, v, |c, t| c.look.glass = t)));
+    if cfg.look.glass == Glass::Liquid {
+        a.cut_top(8.);
+        let open = ui.st.setup_glass;
+        ui.button(a.cut_top(35.), Some(if open { g::UP } else { g::DOWN }), tr("Glass options"), Kind::Normal, Act::SetupGlass);
+        a.cut_top(6.);
+        if open {
+            liquid(ui, a.cut_top(liquid_height(ui, a.w)));
+        }
+    }
+}
+
+fn panel_height(ui: &Ui) -> f32 {
+    378. + if settings::has_displays(ui.st) { 46. } else { 0. }
+}
+
+fn panel(ui: &mut Ui, a: &mut Rect) {
+    let c = ui.c;
+    let st = ui.st;
+    let b = st.edited_bar();
+    ui.text(tr("Choose a panel size"), a.cut_top(39.), 24., 760, c.text);
+    if settings::has_displays(st) {
+        settings::display_picker(ui, a.cut_top(35.));
+        a.cut_top(11.);
+    }
+    appearance::preview(ui, a.cut_top(136.), b);
+    a.cut_top(12.);
+    let sizes = [(tr("Compact"), 76., 34., 22., 88.), (tr("Standard"), 100., 40., 26., 100.), (tr("Spacious"), 100., 52., 32., 120.)];
+    for ((name, span, height, icon, app_width), r) in sizes.into_iter().zip(a.cut_top(78.).columns(3, 10.)) {
+        let selected = (b.span, b.height, b.icon_size, b.app_width) == (span, height, icon, app_width);
+        ui.tile(r, 14., if selected { c.accent.alpha(0.20) } else { c.card });
+        if selected {
+            ui.p.stroke(r, 14., 1.6, c.accent);
+        }
+        let mut text = r.inset(6., 9.);
+        ui.center(name, text.cut_top(28.), if r.w < 145. { 12.5 } else { 15. }, 650, c.text);
+        let description = format!("{span:.0}%  ·  {height:.0} px");
+        ui.center(&description, text, 12.5, 500, c.dim);
+        let change = settings::edit_style(st, move |bar| {
+            bar.span = span;
+            bar.height = height;
+            bar.icon_size = icon;
+            bar.app_width = app_width;
+        });
+        let spot = ui.spot(r, name, 14., Act::Set(change));
+        spot.role = Role::Radio(selected);
+        spot.detail = description;
+    }
+    a.cut_top(10.);
+    let edge = [(tr("Bottom"), Edge::Bottom), (tr("Top"), Edge::Top)];
+    group(ui, a.cut_top(60.), "Place on the screen", &edge.map(|(l, v)| (l.into(), b.edge == v, Act::Set(settings::edit_style(st, move |bar| bar.edge = v)))));
+    a.cut_top(7.);
+    let hint = if st.editing_display.is_some() { tr("Changes here apply only to this display.") } else { tr("Fine-tune the width, height and icons later in Settings → Bar.") };
+    ui.para(hint, a.cut_top(36.), 12.5, c.dim);
 }
 
 fn yandex(ui: &mut Ui, a: &mut Rect) {
@@ -344,9 +401,11 @@ fn yandex(ui: &mut Ui, a: &mut Rect) {
     if let Some(m) = entry {
         toggle(ui, a.cut_top(50.0), tr("Yandex Music in the pill"), "", on, Act::Mod(Action::Toggle(m.slot)));
         a.cut_top(5.0);
-        for (key, label) in [("preload", "Load on hover"), ("home", "Show the star on the Home panel")] {
-            toggle(ui, a.cut_top(50.0), tr(label), "", m.option(key), Act::Mod(Action::Option(m.slot, key.into())));
-            a.cut_top(5.0);
+        if on {
+            for (key, label) in [("preload", "Load on hover"), ("home", "Show the star on the Home panel")] {
+                toggle(ui, a.cut_top(50.0), tr(label), "", m.option(key), Act::Mod(Action::Option(m.slot, key.into())));
+                a.cut_top(5.0);
+            }
         }
     }
     ui.para(tr("You can continue setup without signing in. The player remembers your account."), a.cut_top(42.0).inset(5.0, 2.0), 12.5, c.dim);
@@ -354,21 +413,17 @@ fn yandex(ui: &mut Ui, a: &mut Rect) {
 
 fn windows(ui: &mut Ui, a: &mut Rect) {
     let g = &ui.st.cfg.general;
-    heading(ui, a, tr("How SLOY works with Windows"), tr("Choose how the panel fits into your desktop."));
-    let shortcuts = !(g.win_key && g.alt_tab);
+    heading(ui, a, tr("How Layers works with Windows"), tr("Choose how the panel fits into your desktop."));
     for (label, note, on, act) in [
         (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
-        (
-            tr("Windows key and Alt+Tab"),
-            tr("Open Start and the window switcher from here"),
-            g.win_key && g.alt_tab,
-            Act::Set(Rc::new(move |c| (c.general.win_key, c.general.alt_tab) = (shortcuts, shortcuts))),
-        ),
+        (tr("Windows key"), tr("Press Win to open Start in Layers."), g.win_key, Act::Set(Rc::new(|c| c.general.win_key ^= true))),
+        ("Alt+Tab", tr("Switch windows with Layers."), g.alt_tab, Act::Set(Rc::new(|c| c.general.alt_tab ^= true))),
         (tr("Start with Windows"), tr("Be there right after signing in"), ui.st.autostart, Act::Autostart(!ui.st.autostart)),
     ] {
         toggle(ui, a.cut_top(61.0).inset(0.0, 3.0), label, note, on, act);
     }
-    ui.para(tr("Drag a capsule by its title to arrange the bar."), a.cut_top(30.0).inset(5.0, 2.0), 12.5, ui.c.dim);
+    a.cut_top(12.);
+    ui.para(tr("To return to setup, open Settings → Overview → Run setup."), a.cut_top(45.).inset(5., 2.), 13., ui.c.dim);
 }
 
 fn toggle(ui: &mut Ui, r: Rect, label: &str, note: &str, on: bool, action: Act) {

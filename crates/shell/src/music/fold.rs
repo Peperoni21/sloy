@@ -117,14 +117,18 @@ impl App {
         let Some(Fold { input, stage }) = self.music_fold.take() else { return };
         self.music.hide();
         if matches!(stage, Stage::Mounted) && self.shown.panel.is_none() && !self.motion.reduced {
-            let timing = self.motion.music_slide();
-            let height = crate::views::bar::pill_height(&self.st);
             if let Some(s) = self.screens.iter_mut().find(|s| s.input == input) {
+                let height = crate::views::bar::pill_height(&self.st, s.m.id);
                 if let Some((_, panel)) = s.bar.iter_mut().find(|(i, p)| *i == Island::Pill && p.what == What::Music) {
+                    let mut timing = self.motion.music_slide();
+                    if panel.glass.refractive() {
+                        let current = panel.glass.shape(std::time::Instant::now()).rect.h / s.scale;
+                        timing = timing.for_distance(current - height, 584.);
+                    }
                     if panel.slide_music(s.scale, timing, height).is_ok() {
                         s.mask(&self.st);
                         self.music_fold = Some(Fold { input, stage: Stage::Sliding });
-                        self.at(Tick::MusicFold, std::time::Instant::now() + self.motion.music_narrow_at());
+                        self.at(Tick::MusicFold, std::time::Instant::now() + timing.narrow_at());
                         return;
                     }
                 }

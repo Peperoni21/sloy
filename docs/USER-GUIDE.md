@@ -1,12 +1,18 @@
-# SLOY 1.0 for Windows 11
+# Layers 1.2 for Windows 11
 
 [English README](../README.md) · [Русский README](README.ru.md)
 
-![SLOY appearance settings, player, quick controls and taskbar](images/sloy-desktop.jpg)
+![Layers appearance settings, player, quick controls and taskbar](images/layers-desktop.jpg)
 
-SLOY is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](../LIQUID-GLASS.md), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
+Layers is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](LIQUID-GLASS.md), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
 
-> Download the [Windows 11 x64 release](https://github.com/Peperoni21/sloy/releases/latest) and extract the entire archive. Run `sloy.exe --try` to keep the Windows taskbar and shortcuts active while you explore SLOY.
+> Download the [Windows 11 x64 release](https://github.com/Peperoni21/sloy/releases/latest) and extract the entire archive. Run `layers.exe --try` to keep the Windows taskbar and shortcuts active while you explore Layers.
+
+## Find a setting
+
+Open **Settings → Overview** to see current values and jump to bar size, appearance, quick settings, displays, startup or shortcuts. Press **Ctrl + F** to search across sections. Each result shows its location. Press **Enter** to open the first match.
+
+**Overview → Run setup** starts the five-step wizard. Choose a language and theme, preview a compact, standard or spacious bar for each display, optionally sign in to Yandex Music and choose Windows integration. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Islands**. Upgrading preserves existing choices.
 
 ## Start with a mod
 
@@ -27,16 +33,31 @@ screen, at the bottom or at the top, with Start and the apps centred between the
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
-Hover over a player on the bar to play, pause or skip tracks from its window preview. SLOY shows the controls the
+**Settings → Bar** applies changes immediately.
+
+- **Bar width** sets the span of the row from 50% to 100% of the available screen width. **App group width** changes button spacing from 80% to 160% of the standard spacing. The icons keep their size. Adjust **Bar height** from 34 to 60 logical pixels. Large icons raise the minimum to leave room for window indicators.
+- **Shared** applies to displays without custom settings. Choose **Display 2** to customize its bar, placement, islands, details and quick settings. The first edit copies the shared settings for this display. **Use shared settings** clears the display's custom bar and quick settings. Pinned apps, tray pins and widget order stay shared.
+- **Settings → Quick settings** lets you change the panel width from 368 to 560 logical pixels and hide individual connection tiles, sliders or background apps. Open **Quick actions** and use the arrows to reorder actions. The first four enabled actions appear immediately. Use the ellipsis for the rest. The pencil in the panel opens the editor for that display.
+
+- **Dimensions → Icons only** keeps app icons and hides the background, Start, dividers, indicators, labels, previews and other widgets. Switch it off to restore your saved layout. For a transparent bar with widgets, switch off **Bar background** instead. Open panels keep their own background.
+- **Islands** lets you hide a group or choose its background. Drag a visible group on the bar to move it. Hiding a group preserves its position. You can hide a mod button here and keep the mod enabled.
+- **Details** lets you choose individual parts of enabled groups. For example, keep the time and turn off the date, keyboard layout, weather and other status icons. Use **Settings → Home panel → Notifications** for codes, screenshots and notifications.
+
+If you hide the entire bar, run `layers.exe` again while Layers is running to open Settings.
+
+Hover over a player on the bar to play, pause or skip tracks from its window preview. Layers shows the controls the
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
 to hide these controls.
 
-In **Settings → Bar → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
+In **Settings → Bar → Details → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
 Turn off **Current track** to hide all three track details together. Click the cover to open the mini player, or click the
 equalizer when the cover is hidden. Click the track title to open the home panel.
 In *Settings → Appearance*, choose a theme, material and accent. Select *Side by side* to use the player and
 Quick Settings while adjusting the glass. Select it again to hide both. This option appears when the display
 has room for 1232 × 690 logical pixels at the current scale.
+
+Choose **Liquid Glass** as the material. **Layers** is the default preset. **Smooth** adds a clear rim, a frosted centre and adjustable colour fringing.
+For spring motion on Layers panels, select **Smooth** and **Springy**. Set **Stretch** to control the rebound. The presets and optical controls are also available through **Search settings**.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
@@ -48,6 +69,10 @@ notification, a volume change, a microphone or camera in use, a login code to co
 - player with seeking, timer and focus mode;
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+
+Scroll over an app icon to adjust that app's volume. The mini player has a volume slider and mute button. It uses the current player's audio session when Windows provides one. Otherwise, it controls system volume.
+
+Select the calendar's month and year to jump to a different month. Choose the date style under **Settings → General**.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
@@ -61,6 +86,9 @@ its file is, or uninstalls it.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
+To save the positions of visible windows, open **Settings → Controls → Workspaces**, name the layout and select **Save**.
+Choose **Open** beside the layout or search for it in Start. Layers repositions open windows and launches apps for missing windows. If a display is disconnected, its windows move to an available display. Each workspace stores app IDs, monitor IDs and positions.
+
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
 quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
@@ -72,7 +100,7 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
-Open **Bluetooth** and select **Connect** next to a paired device. SLOY checks the connection status every half second
+Open **Bluetooth** and select **Connect** next to a paired device. Layers checks the connection status every half second
 while the list is open. Use **Devices** to open Windows Settings for pairing.
 
 Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Russian, keyboard control everywhere, names
@@ -86,54 +114,55 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
+| <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | saved layouts once **Workspace shortcuts** is enabled |
+| middle click on an app | new window by default. Turn on *Settings → Bar → Behaviour → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
 
 Each of these can be handed back to Windows in the settings.
 
-Start and search float in the centre. Turn on *Settings → Bar → Floating panels* to float quick settings, Yandex Music and other panels without moving the bar icons.
+Start and search float in the centre. Turn on *Settings → Bar → Behaviour → Floating panels* to float quick settings, Yandex Music and other panels without moving the bar icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
+Under *Settings → Bar → Displays*, choose the monitors that show the bar. With a bar on every screen, *Open apps* below it chooses
 whether each shows all open apps or only those with a window on that screen.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
+You can also use *Settings → Bar → Islands → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
 ## Restoring the Windows taskbar
 
 - What the taskbar was like is written down **before** it is hidden.
-- A second, tiny process waits for the first. When SLOY quits, crashes or is killed, even together with its process tree, that one
-  puts the taskbar back. After a crash it also starts SLOY again, unless it had been running for less than a minute.
+- A second, tiny process waits for the first. When Layers quits, crashes or is killed, even together with its process tree, that one
+  puts the taskbar back. After a crash it also starts Layers again, unless it had been running for less than a minute.
 - No system file is touched, nothing is injected into other programs, no administrator rights are needed.
-- If all else fails: `sloy.exe --restore`.
+- If all else fails: `layers.exe --restore`.
 
 ## Getting it
 
-Extract the full SLOY package. Keep `mods` beside `sloy.exe` and include `WebView2Loader.dll` for Windows GNU builds.
+Extract the full Layers package. Keep `mods` beside `layers.exe` and include `WebView2Loader.dll` for Windows GNU builds.
 
-**Settings → Mods** lets you toggle a package, change its options, review permissions and load new packages. See the [API guide](MODS.en.md), [editor types](smooth-mod.d.ts), [examples](../examples/mods) and [agent instructions](../AGENTS.md). Pass the folder path to `sloy.exe --check-mods <folder>` to validate its packages without running their code.
+**Settings → Mods** lets you toggle a package, change its options, review permissions and load new packages. See the [API guide](MODS.en.md), [editor types](smooth-mod.d.ts), [examples](../examples/mods) and [agent instructions](../AGENTS.md). Pass the folder path to `layers.exe --check-mods <folder>` to validate its packages without running their code.
 
-The first launch opens a setup wizard with a desktop preview, a Yandex Music sign-in screen and Windows integration choices. Open **Settings → General → Setup wizard** to run it again. The same page has the sound switch.
+The first launch opens a setup wizard with a desktop preview, a Yandex Music sign-in screen and Windows integration choices. Open **Settings → General → Startup and Windows → Setup wizard** to run it again. The same page has the sound switch.
 
 ```
-sloy.exe              start SLOY
-sloy.exe --try        keep the Windows taskbar and shortcuts active
-sloy.exe --setup      open the setup wizard
-sloy.exe --install    install SLOY and add a shortcut
+layers.exe              start Layers
+layers.exe --try        keep the Windows taskbar and shortcuts active
+layers.exe --setup      open the setup wizard
+layers.exe --install    install Layers and add a shortcut
 ```
 
 To build it yourself, get [Rust](https://rustup.rs) and the
 Visual Studio C++ build tools. Run `cargo build --release --locked --workspace` followed by `./packaging/Stage-Mods.ps1` in PowerShell 7. The program and its mod packages will be in `target\release`.
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\SLOY` on a fresh install. An existing `%LOCALAPPDATA%\Smooth` profile is reused in place. This preserves settings and the Yandex Music session. `SLOY_HOME` selects a separate profile.
+`%LOCALAPPDATA%\Layers` on a fresh install. If that folder is missing, Layers reuses an existing profile in `%LOCALAPPDATA%\SLOY` or `%LOCALAPPDATA%\Smooth` to preserve settings and the Yandex Music session. `SLOY_HOME` selects a separate profile.
 
 Needs Windows 11 on x64.
 
-Under **Settings → About**, choose **Update now** to restart with the new version. **Install updates automatically** downloads the archive in the background and applies it on the next launch. Automatic installation is off by default. SLOY updates the executable and bundled mods together.
+Under **Settings → About**, choose **Update now** to restart with the new version. **Install updates automatically** downloads the archive in the background and applies it on the next launch. Automatic installation is off by default. Layers updates the executable and bundled mods together.
 
 ## Privacy
 
@@ -150,7 +179,7 @@ The player can load music.yandex.ru on hover and stores its WebView2 sign-in dat
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; SLOY never signs in anywhere for them. The pictures of
+status line of Claude Code, which you can connect in the settings; Layers never signs in anywhere for them. The pictures of
 people in notifications come from the list of notifications Windows keeps.
 
 ## Limits from anywhere
@@ -197,4 +226,4 @@ The original project film and banner were made with code. See [`film`](../film).
 The program is free software under the [GNU GPL, version 3](../LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
-SLOY is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+Layers is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

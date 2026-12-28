@@ -1,12 +1,92 @@
 # Changes
 
-Each version below supplies the release notes for SLOY.
+Each version below supplies the release notes for Layers.
+
+## 1.2.0
+
+- Settings opens on an overview with current values, grouped navigation and shortcuts. Press Ctrl + F to find controls by name or by common search terms.
+- The five-step wizard previews three bar sizes on each display. Choose the Windows key and Alt+Tab separately.
+- New profiles start with sounds and system indicators turned off. Existing profiles keep their settings.
+
+### Русский
+
+- В настройках появился обзор с текущими значениями и переходами к частым задачам. Поиск по Ctrl + F показывает раздел и вкладку каждого параметра.
+- В мастере первого запуска можно примерить три размера панели на каждом экране. Клавиши Win и Alt+Tab настраиваются отдельно.
+- В новых профилях выключен звук запуска и скрыты виджеты диска, памяти, процессора и лимитов ИИ. Существующие профили сохраняют свои настройки.
+
+## 1.1.1
+
+- Set the bar width, app button spacing and height independently of icon size. Each display can have its own placement, dimensions, visible widgets, backgrounds and details.
+- Use the pencil in Quick settings to change the panel width, choose controls and reorder quick actions on that display.
+- Large panels keep the glass rebound within the intended range.
+
+### Русский
+
+- В «Настройки → Панель задач» появились ширина панели, ширина группы приложений и высота. Для каждого монитора можно выбрать своё положение, размеры, виджеты и их оформление.
+- Через карандаш в быстрых настройках можно изменить ширину меню, скрыть ненужные элементы и переставить кнопки действий.
+- При раскрытии больших панелей ограничен размах движения стекла.
+
+## 1.0.5
+
+- In Settings → Bar, choose which groups and details to show, remove the background or switch to Icons only without losing your layout.
+- Layers samples only the system counters in use and skips repeated text measurements and redraws of unchanged widgets.
+- At minimum tint, Liquid Glass preserves more of the backdrop colour. The inner edge fades gently into the frosted face.
+- A click flexes the glass under the pointer. The capsule stays aligned with its neighbours, even during a quick second tap.
+- The Smooth preset adds a clear rim, a frosted centre and spring motion for Layers panels. Adjust blur, colour fringe and stretch in Appearance.
+- Search Settings by name and jump to a control. Scroll over an app on the bar for its volume, or use the slider in the player.
+- Save window layouts in Workspaces and open them from Settings, Start or optional Alt+number shortcuts.
+- The home calendar can jump to another month or year. General settings lets you choose the date format.
+
+### Русский
+
+- В разделе «Настройки → Панель задач» можно скрыть виджеты и их отдельные элементы, убрать фон или включить режим «Только значки» с сохранением раскладки.
+- Layers запрашивает только нужные системные показатели, повторно использует размеры текста и пропускает перерисовку неизменившихся виджетов.
+- При минимальной тонировке стекло лучше передаёт цвет фона. Переход от кромки к матовой середине стал мягче.
+- Стекло слегка прогибается в точке нажатия и плавно возвращает форму. При повторном щелчке капсула остаётся на линии панели.
+- Пресет Smooth добавляет прозрачную кромку, матовую середину и пружинное движение панелей Layers. Размытие, цветная кайма и растяжение настраиваются отдельно.
+- Поиск в настройках ведёт прямо к найденному параметру. Колесо над значком меняет громкость приложения. В плеере есть отдельный ползунок.
+- Рабочие пространства сохраняют раскладку окон. Открыть её можно из настроек, через поиск в «Пуске» или по Alt с номером после включения горячих клавиш.
+- В календаре можно перейти к нужному месяцу и году. Формат даты настраивается в разделе «Общие».
+
+## 1.0.4
+
+- Liquid Glass keeps tooltips and single widget panels separate from the bar. Transitions adapt to distance and carry velocity through rapid reversals. The clip and lens share the same frame.
+- In Appearance, toggle interface animations or choose 60 Hz, a quarter, half or the full refresh rate of each display.
+
+### Русский
+
+- Подсказки и отдельные виджеты больше не тянутся к соседним капсулам. При нажатии стекло остаётся на месте. Длительность перехода зависит от расстояния, а повторный щелчок плавно меняет направление движения.
+- В разделе «Внешний вид» можно отключить анимации и выбрать частоту стекла. Доступны 60 Гц, четверть, половина и полная частота каждого монитора.
+
+## 1.0.3
+
+- In Liquid Glass, expanding Yandex Music pulls displaced widgets into the player and releases them on collapse. Floating panels open from their buttons, with a moving glass connection when switching widgets.
+
+### Русский
+
+- В режиме Liquid Glass вытесняемые капсулы плавно сливаются с плеером Яндекс Музыки и возвращаются при сворачивании. Плавающие панели раскрываются из кнопок. При переключении виджетов стекло следует за выбором.
+
+## 1.0.2
+
+- Liquid Glass renderer improvements remain compatible with the 1.0.1 design baseline.
+- Ported selected Smooth 0.6.0 fixes for calendar exceptions, accent-insensitive search, Win+V actions, event pills, window switcher layout and adaptive equalizer.
+- Wi-Fi connection attempts now protect existing profiles and use temporary profiles for new passwords.
+- Unpinned one-time login codes are removed during startup migration and are excluded from future saves.
+
+### Русский
+
+- Улучшения Liquid Glass сохранены на совместимой базе дизайна 1.0.1.
+- Перенесены безопасные исправления календаря, поиска, Win+V, капсулы событий, переключателя окон и эквалайзера.
+- Подключение Wi-Fi больше не перезаписывает сохранённый профиль устаревшим паролем.
+- Незакреплённые одноразовые коды удаляются при первом запуске новой версии.
+
+
 
 ## 1.0.1
 
 ### Bluetooth
 
-Open **Quick settings → Bluetooth** and select **Connect** beside a paired device. SLOY checks the connection status every half second while the panel is open. If the device is unavailable, you can retry from the same row.
+Open **Quick settings → Bluetooth** and select **Connect** beside a paired device. Layers checks the connection status every half second while the panel is open. If the device is unavailable, you can retry from the same row.
 
 ### Music in the pill
 
@@ -14,16 +94,16 @@ Open **Settings → Bar → Music in the pill** to choose the Yandex Music star,
 
 ### Русский
 
-- В **Быстрых настройках → Bluetooth** нажмите **Подключить** рядом с сопряжённым устройством. Пока вкладка открыта, SLOY проверяет состояние устройств каждые полсекунды.
+- В **Быстрых настройках → Bluetooth** нажмите **Подключить** рядом с сопряжённым устройством. Пока вкладка открыта, Layers проверяет состояние устройств каждые полсекунды.
 - В **Настройках → Панель задач → Музыка в капсуле** можно отдельно включать звезду Яндекс Музыки, обложку, название с исполнителем и эквалайзер. Чтобы оставить только звезду, выключите **Текущий трек**. Для звезды с эквалайзером скройте обложку и название. Нажатие на эквалайзер откроет мини-плеер.
 
 Download **SLOY-Win11-x64.zip** and extract the entire archive to a new folder. Run `sloy.exe` to use your existing profile.
 
 ## 1.0.0
 
-SLOY 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each display. Hover over an app for window previews, type `timer 10` in Start to set a countdown, or drag a screenshot straight into a chat.
+Layers 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each display. Hover over an app for window previews, type `timer 10` in Start to set a countdown, or drag a screenshot straight into a chat.
 
-[Watch the taskbar tour](https://github.com/Peperoni21/sloy#readme) · [User guide](https://github.com/Peperoni21/sloy/blob/main/docs/USER-GUIDE.md) · [Русский](https://github.com/Peperoni21/sloy/blob/main/docs/RELEASE-1.0.ru.md)
+[See Layers on Windows 11](https://github.com/Peperoni21/sloy#readme) · [User guide](https://github.com/Peperoni21/sloy/blob/main/docs/USER-GUIDE.md) · [Русский](https://github.com/Peperoni21/sloy/blob/main/docs/RELEASE-1.0.ru.md)
 
 ### Install on Windows 11 x64
 
@@ -31,7 +111,7 @@ SLOY 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each disp
 2. Run `sloy.exe` and follow the setup wizard. Keep `mods` beside the executable. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
 3. Open **Settings → Mods** to enable the packages you want.
 
-To try SLOY alongside the Windows taskbar and keep Windows shortcuts, run `.\sloy.exe --try` in PowerShell. Use `.\sloy.exe --restore` to bring back a hidden Windows taskbar.
+To try Layers alongside the Windows taskbar and keep Windows shortcuts, run `.\sloy.exe --try` in PowerShell. Use `.\sloy.exe --restore` to bring back a hidden Windows taskbar.
 
 ### Included mods
 
@@ -45,13 +125,13 @@ To try **Window Tools**, copy `examples/mods/window-tools` into the directory sh
 
 ### Upgrading
 
-Extract the new archive into a fresh folder. Check **Settings → Mods** and copy any missing custom packages from the previous installation into the folder shown by **Open folder**. SLOY may ask you to approve permissions again when a package changes.
+Extract the new archive into a fresh folder. Check **Settings → Mods** and copy any missing custom packages from the previous installation into the folder shown by **Open folder**. Layers may ask you to approve permissions again when a package changes.
 
 ## 0.5.6
 
 - Your mods now live in your profile and stay available when you switch release folders.
-- SLOY checks that the Windows taskbar is back when you exit and preserves its auto-hide preference.
-- SLOY protects desktop icons from moving to another monitor when the work area changes.
+- Layers checks that the Windows taskbar is back when you exit and preserves its auto-hide preference.
+- Layers protects desktop icons from moving to another monitor when the work area changes.
 
 ## 0.5.5
 
@@ -61,12 +141,12 @@ Extract the new archive into a fresh folder. Check **Settings → Mods** and cop
 
 ## 0.5.4
 
-- The setup wizard opens with an animated SLOY logo and a soft sound. Click the logo or press Enter to skip it.
+- The setup wizard opens with an animated Layers logo and a soft sound. Click the logo or press Enter to skip it.
 - Choose whether Liquid Glass refracts your wallpaper or open windows, preview both modes and adjust refraction during setup.
 
 ## 0.5.3
 
-- SLOY checks for new versions on GitHub. Open Settings → About to update now or enable automatic installation on the next launch.
+- Layers checks for new versions on GitHub. Open Settings → About to update now or enable automatic installation on the next launch.
 - Updates include the bundled mods and preserve your own mods and profile.
 
 ## 0.5.2

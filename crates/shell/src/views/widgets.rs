@@ -47,6 +47,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
+    if ui.pinned {
+        h.cut_right(36.);
+    }
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
     ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
@@ -55,6 +58,9 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    if ui.pinned {
+        ui.icon_button(rect(a.right() - 28., a.y - 4., 32., 32.), g::CLOSE, tr("Close"), Act::Close);
+    }
     let i = match w {
         What::Weather => return weather(ui, a),
         What::Windows(id) => return app_windows(ui, id),
@@ -188,7 +194,11 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    let mut processes: Vec<_> = st.top.iter().collect();
+    if memory {
+        processes.sort_unstable_by_key(|p| std::cmp::Reverse(p.memory));
+    }
+    for p in processes.into_iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
@@ -202,6 +212,9 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
     let mut h = a.cut_top(64.0);
+    if ui.pinned {
+        h.cut_right(36.);
+    }
     ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
@@ -284,10 +297,10 @@ fn plans_height(st: &State) -> f32 {
 
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let gear = rect(a.right() - 26.0 - if ui.pinned { 36. } else { 0. }, a.y - 3.0, 30.0, 30.0);
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
+    ui.text(what, rect(a.x + w, a.y + 1.0, gear.x - a.x - w, 24.0), 12.5, 400, ui.c.faint);
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
@@ -413,6 +426,9 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let day = today.add(st.screen_day);
     let mut h = a.cut_top(34.0);
     a.cut_top(6.0);
+    if ui.pinned {
+        h.cut_right(36.);
+    }
     if st.screen_day < 0 {
         ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Next day"), Act::ScreenDay(st.screen_day + 1));
     } else {

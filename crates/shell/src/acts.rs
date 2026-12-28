@@ -34,7 +34,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, at.monitor, p) != Some(i))) {
                     self.close(false);
                 }
                 let (x, y) = if m == Menu::Material { (at.from.x, at.from.bottom() + 4.0) } else { (at.x, at.y) };
@@ -43,9 +43,29 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
+                if matches!(w, What::Settings(_)) {
+                    self.st.drafts.remove(&Field::Settings);
+                    self.st.setting = None;
+                }
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
+            Act::EditDisplay(key) => {
+                self.st.editing_display = key;
+                self.st.setting = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Setting(page, area) => {
+                self.st.drafts.remove(&Field::Settings);
+                self.open(What::Settings(page), Some(at.monitor), None);
+                self.st.setting = Some((page, area));
+            }
+            Act::OpenSpace(i) => self.open_space(i),
+            Act::RemoveSpace(i) => self.set(|c| {
+                if i < c.spaces.len() {
+                    c.spaces.remove(i);
+                }
+            }),
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
@@ -57,6 +77,11 @@ impl App {
             Act::Mod(action) => self.mods_action(action, at),
             Act::Music(command) => self.music_command(command),
             Act::FinishSetup => self.finish_setup(),
+            Act::SetupGlass => {
+                self.st.setup_glass ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Close if matches!(at.slot, Slot::Pinned(_)) => self.close_pinned(at.slot),
             Act::Close => self.close(true),
 
             Act::App(id) => self.app(&id, at.monitor),
@@ -178,8 +203,10 @@ impl App {
                 self.forget_pictures(gone);
             }
             Act::StashClear => {
-                let gone = self.st.stash.clear();
-                self.forget_pictures(gone);
+                if self.panel() != Some(&What::Clips) || crate::views::clips::can_clear(&self.st) {
+                    let gone = self.st.stash.clear();
+                    self.forget_pictures(gone);
+                }
             }
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
@@ -191,6 +218,10 @@ impl App {
                 if i < self.st.todos.len() {
                     self.st.todos.remove(i);
                 }
+                self.todos_changed();
+            }
+            Act::TodoClear => {
+                self.st.todos.retain(|t| !t.done);
                 self.todos_changed();
             }
             Act::Agent(id) => {
@@ -229,10 +260,18 @@ impl App {
 
             Act::Day(d) => {
                 self.st.day = d;
+                self.st.calendar_page = None;
                 self.dirty |= topic::VIEW;
             }
             Act::Month => {
+                self.st.calendar_page = None;
                 self.st.month ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PickDate(page, months) => {
+                self.set_field(None);
+                self.st.day = self.st.day.add_months(months);
+                self.st.calendar_page = page;
                 self.dirty |= topic::VIEW;
             }
             Act::EventDelete(i) => {
@@ -295,14 +334,21 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
+                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer || self.st.side_by_side));
                 self.dirty |= topic::SOUND;
+            }
+            Act::CustomizeQuick => {
+                let displays = &self.st.displays;
+                self.st.editing_display = displays.iter().find(|d| d.monitor.id == at.monitor && (displays.len() > 1 || self.st.cfg.bar.displays.contains_key(&d.key))).map(|d| d.key.clone());
+                self.st.drafts.remove(&Field::Settings);
+                self.st.setting = None;
+                self.open(What::Settings(Page::Quick), Some(at.monitor), None);
             }
             Act::MoreQuick => {
                 if self.st.mixer {
                     self.st.mixer = false;
                     self.st.more_quick = true;
-                    let _ = self.to.audio.send(audio::Cmd::Watch(false));
+                    let _ = self.to.audio.send(audio::Cmd::Watch(self.st.side_by_side));
                 } else {
                     self.st.more_quick ^= true;
                 }
@@ -521,7 +567,12 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Settings => {}
+            Field::SpaceName => {
+                if !text.is_empty() {
+                    self.save_space(text);
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };

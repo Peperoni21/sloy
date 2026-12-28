@@ -87,8 +87,8 @@ pub enum Cmd {
     BluetoothPower(bool),
     BluetoothDevice(BluetoothAction),
     Connect(String, Option<String>),
-    /// See whether joining this network has worked; so many looks are left.
-    Check(String, u8),
+    /// Attempt number and remaining checks. An old timer cannot finish a newer join.
+    Check(u64, u8),
     Disconnect,
 }
 
@@ -109,6 +109,36 @@ fn status(n: &mut Net) {
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+}
+
+enum Join<'a> {
+    Saved(&'a str),
+    Open,
+    Temporary(&'a str),
+}
+impl Wifi {
+    fn join<'a>(&'a self, password: Option<&'a str>) -> Option<Join<'a>> {
+        // Windows may have saved the network while the password prompt was open.
+        if !self.profile.is_empty() {
+            return Some(Join::Saved(&self.profile));
+        }
+        if self.known {
+            return None;
+        }
+        match (self.secure, password) {
+            (true, Some(p)) if !p.is_empty() => Some(Join::Temporary(p)),
+            (false, None) => Some(Join::Open),
+            _ => None,
+        }
+    }
+}
+
+fn connected(c: &WLAN_CONNECTION_ATTRIBUTES, ssid: &str) -> bool {
+    let s = &c.wlanAssociationAttributes.dot11Ssid;
+    c.isState == wlan_interface_state_connected && s.ucSSID.get(..s.uSSIDLength as usize) == Some(ssid.as_bytes())
+}
+fn can_save(c: &WLAN_CONNECTION_ATTRIBUTES, ssid: &str) -> bool {
+    connected(c, ssid) && c.wlanConnectionMode == wlan_connection_mode_temporary_profile
 }
 
 struct Wlan {
@@ -176,35 +206,44 @@ impl Wlan {
             Ok(out)
         }
     }
-    /// `true` when a new password is being tried.
-    fn connect(&self, ssid: &str, password: Option<&str>) -> bool {
-        let list = self.list().unwrap_or_default();
-        // Gone since the list was shown.
-        let Some(w) = list.iter().find(|w| w.ssid == ssid) else { return false };
-        let save = |xml: String, replace: bool| unsafe {
-            let mut why = 0;
-            WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why);
-        };
-        let name = match password {
-            Some(p) => {
-                save(profile(ssid, p), true);
-                ssid
+    /// Only Windows holds the tentative password while the connection is pending.
+    fn connect(&self, ssid: &str, password: Option<&str>) -> Option<bool> {
+        let list = self.list().ok()?;
+        let w = list.iter().find(|w| w.ssid == ssid)?;
+        let (mode, name) = match w.join(password)? {
+            Join::Saved(name) => (wlan_connection_mode_profile, HSTRING::from(name)),
+            Join::Temporary(p) => (wlan_connection_mode_temporary_profile, HSTRING::from(profile(ssid, p))),
+            Join::Open => {
+                let mut why = 0;
+                let xml = HSTRING::from(profile(ssid, ""));
+                if unsafe { WlanSetProfile(self.handle, &self.interface, 0, &xml, None, false, None, &mut why) } != 0 {
+                    return None;
+                }
+                (wlan_connection_mode_profile, HSTRING::from(ssid))
             }
-            None if w.known => &w.profile,
-            None if !w.secure => {
-                save(profile(ssid, ""), false);
-                ssid
-            }
-            None => return false,
         };
-        let name = HSTRING::from(name);
-        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
-        unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
-        password.is_some()
+        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: mode, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
+        (unsafe { WlanConnect(self.handle, &self.interface, &c, None) } == 0).then_some(mode == wlan_connection_mode_temporary_profile)
     }
-    fn forget(&self, profile: &str) {
+    fn joined(&self, ssid: &str, temporary: bool) -> bool {
         unsafe {
-            WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None);
+            let mut data = std::ptr::null_mut();
+            let mut bytes = 0;
+            if WlanQueryInterface(self.handle, &self.interface, wlan_intf_opcode_current_connection, None, &mut bytes, &mut data, None) != 0 || data.is_null() {
+                return false;
+            }
+            let ok = if bytes as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                let c = &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
+                if temporary && can_save(c, ssid) {
+                    // Never overwrite another profile. A save denied by Windows leaves the connection usable.
+                    WlanSaveTemporaryProfile(self.handle, &self.interface, &HSTRING::from(ssid), None, 0, false, None);
+                }
+                connected(c, ssid)
+            } else {
+                false
+            };
+            WlanFreeMemory(data);
+            ok
         }
     }
 }
@@ -324,12 +363,17 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut last = None;
         let mut cmd = Cmd::ScanBluetooth;
         let mut bluetooth = BluetoothWorker::default();
+        let mut attempt = 0u64;
+        let mut pending = None;
         let mut next_scan = Instant::now();
         loop {
             let scan = matches!(cmd, Cmd::Scan);
             let scan_bluetooth = matches!(cmd, Cmd::Scan | Cmd::ScanBluetooth | Cmd::WatchBluetooth(true) | Cmd::BluetoothPower(_) | Cmd::BluetoothDevice(_));
             match cmd {
-                Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
+                Cmd::WifiPower(on) => {
+                    pending = None;
+                    power(RadioKind::WiFi, on);
+                }
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::WatchBluetooth(on) => {
                     bluetooth.watching = on;
@@ -342,28 +386,30 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     bluetooth.begin(action);
                 }
                 Cmd::Connect(ssid, pw) => {
-                    net.failed = None;
-                    if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
-                        later(&own, 1500, Cmd::Check(ssid, 10));
+                    attempt = attempt.wrapping_add(1);
+                    pending = Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref()).map(|temporary| (w, ssid.clone(), temporary)));
+                    if pending.is_some() {
+                        net.failed = None;
+                        later(&own, 1500, Cmd::Check(attempt, 10));
+                    } else {
+                        net.failed = Some(ssid);
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
-                Cmd::Check(ssid, left) => {
-                    if let Some(w) = Wlan::open() {
-                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
-                        if on {
-                            later(&own, 0, Cmd::Scan);
-                        } else if left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1));
+                Cmd::Check(id, left) if id == attempt => {
+                    if let Some((w, ssid, temporary)) = &pending {
+                        let on = w.joined(ssid, *temporary);
+                        if !on && left > 0 {
+                            later(&own, 1500, Cmd::Check(id, left - 1));
                         } else {
-                            // A wrong password must not stay, or nobody would be asked for the right one.
-                            w.forget(&ssid);
-                            net.failed = Some(ssid);
+                            net.failed = (!on).then(|| ssid.clone());
+                            pending = None;
                             later(&own, 0, Cmd::Scan);
                         }
                     }
                 }
                 Cmd::Disconnect => unsafe {
+                    pending = None;
                     if let Some(w) = Wlan::open() {
                         WlanDisconnect(w.handle, &w.interface, None);
                     }
@@ -421,7 +467,47 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bluetooth, BluetoothAction, BluetoothChange, Net};
+    use super::{Bluetooth, BluetoothAction, BluetoothChange, Join, Net, Wifi};
+
+    #[test]
+    fn wifi_uses_the_latest_saved_profile_even_after_a_password_prompt() {
+        let mut network = Wifi { ssid: "Office".into(), known: true, secure: true, profile: "Office 2".into(), ..Default::default() };
+        for password in [None, Some("from-stale-dialog")] {
+            assert!(matches!(network.join(password), Some(Join::Saved("Office 2"))));
+        }
+        network.known = false;
+        assert!(matches!(network.join(Some("from-stale-dialog")), Some(Join::Saved("Office 2"))));
+        network.profile.clear();
+        network.known = true;
+        assert!(network.join(Some("from-stale-dialog")).is_none());
+    }
+
+    #[test]
+    fn wifi_only_tries_a_new_password_in_a_temporary_profile() {
+        let mut network = Wifi { ssid: "Office".into(), secure: true, ..Default::default() };
+        assert!(network.join(None).is_none());
+        assert!(network.join(Some("")).is_none());
+        assert!(matches!(network.join(Some("example-password")), Some(Join::Temporary(_))));
+        network.secure = false;
+        assert!(network.join(Some("example-password")).is_none());
+        assert!(matches!(network.join(None), Some(Join::Open)));
+    }
+
+    #[test]
+    fn wifi_can_only_save_the_requested_temporary_connection() {
+        use super::*;
+        let mut c = WLAN_CONNECTION_ATTRIBUTES { isState: wlan_interface_state_connected, wlanConnectionMode: wlan_connection_mode_temporary_profile, ..Default::default() };
+        c.wlanAssociationAttributes.dot11Ssid.uSSIDLength = 3;
+        c.wlanAssociationAttributes.dot11Ssid.ucSSID[..3].copy_from_slice(b"ABC");
+        assert!(can_save(&c, "ABC"));
+        assert!(!can_save(&c, "AB"));
+        assert!(!can_save(&c, "XYZ"));
+        c.isState = wlan_interface_state_disconnected;
+        assert!(!can_save(&c, "ABC"));
+        c.isState = wlan_interface_state_connected;
+        c.wlanConnectionMode = wlan_connection_mode_profile;
+        assert!(!can_save(&c, "ABC"));
+    }
 
     #[test]
     fn names_cannot_break_the_profile() {

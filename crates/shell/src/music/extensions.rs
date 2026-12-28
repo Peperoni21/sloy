@@ -210,10 +210,12 @@ impl Source {
 
 impl App {
     pub fn drop_mod_web(&mut self) {
-        self.cancel(Tick::ModWeb);
+        if self.pinned_web.is_empty() {
+            self.cancel(Tick::ModWeb);
+        }
         self.web_panel.hide();
         self.web_panel = Default::default();
-        self.st.web_error = None;
+        self.st.web_errors.retain(|&n| self.shown.pin_for(&What::Widget(Island::Mod(n))).is_some());
     }
     fn hovered_mod(&self) -> Option<(u16, Rect)> {
         let (input, slot, place) = self.hover?;
@@ -229,7 +231,7 @@ impl App {
             }
             _ => return None,
         };
-        if !self.st.mods.get(n)?.preload() || self.st.wins.iter().any(|w| is_cs2(&w.exe)) {
+        if self.shown.pin_for(&What::Widget(Island::Mod(n))).is_some() || !self.st.mods.get(n)?.preload() || self.st.wins.iter().any(|w| is_cs2(&w.exe)) {
             return None;
         }
         let (w, h) = views::extensions::size(&self.st, screen.ctx, n);
@@ -256,14 +258,13 @@ impl App {
             self.after(Tick::ModPrime, 120);
         }
     }
-    fn start_mod_web(&mut self, n: u16, prime: Option<Rect>) -> Result<()> {
-        self.drop_mod_web();
+    fn create_mod_web(&self, n: u16, prime: Option<Rect>) -> Result<Music> {
         let p = Player::create(util::hwnd(self.link_host()))?;
         let _ = p.extension.set(Source::new(self.st.mods.get(n).unwrap()));
+        p.detachable.set(true);
         p.prime.set(prime.map(|area| (area, 1.)));
         p.start("about:blank", Some(self.gfx.compositor.clone()))?;
-        self.web_panel.0 = Some(p);
-        Ok(())
+        Ok(Music(Some(p)))
     }
     pub fn prime_mod(&mut self) {
         let Some(Hover { slot, ready: false }) = self.st.mods.hover else { return };
@@ -278,18 +279,24 @@ impl App {
         }
         self.st.mods.hover = Some(Hover { slot, ready: true });
         if self.st.mods.get(slot).is_some_and(|m| m.web_panel()) {
-            let _ = self.start_mod_web(slot, Some(area));
+            self.drop_mod_web();
+            self.web_panel = self.create_mod_web(slot, Some(area)).unwrap_or_default();
         }
     }
     pub fn mod_web_event(&mut self, generation: u64, action: Option<String>) {
-        let Some(src) = self.web_panel.0.as_ref().and_then(|p| p.extension.get()) else { return };
-        if generation != src.generation || self.panel() != Some(&What::Widget(Island::Mod(src.slot))) {
+        let mut sources = std::iter::once(&self.web_panel).chain(self.pinned_web.values()).filter_map(|web| web.0.as_ref()?.extension.get());
+        let Some(src) = sources.find(|src| src.generation == generation) else { return };
+        let what = What::Widget(Island::Mod(src.slot));
+        if !self.shown.showing(&what) {
             return;
         }
         let slot = src.slot;
         if let Some(action) = action {
             if action.is_empty() {
-                return self.close(true);
+                if self.panel() == Some(&what) {
+                    self.close(true);
+                }
+                return;
             }
             if let Some(entry) = self.st.mods.items.get_mut(slot as usize) {
                 let _ = entry.emit("button", serde_json::Value::Null, &action);
@@ -303,6 +310,20 @@ impl App {
         if self.st.mods.hover.is_some_and(|h| self.hovered_mod().is_none_or(|(slot, _)| h.slot != slot)) {
             self.cancel_mod_hover();
         }
+        // Transfer the existing controller before preloading or opening another mod.
+        if let Some(src) = self.web_panel.0.as_ref().and_then(|p| p.extension.get()) {
+            if self.shown.pin_for(&What::Widget(Island::Mod(src.slot))).is_some() {
+                self.pinned_web.insert(src.slot, std::mem::take(&mut self.web_panel));
+            }
+        }
+        self.st.web_errors.retain(|&n| self.shown.showing(&What::Widget(Island::Mod(n))));
+        for i in 0..self.shown.pinned.len() {
+            let pin = &self.shown.pinned[i];
+            let What::Widget(Island::Mod(n)) = pin.panel.what else { continue };
+            if self.st.mods.get(n).is_some_and(|m| m.active && m.web_panel()) {
+                self.sync_web_at(n, pin.panel.monitor, pin.slot);
+            }
+        }
         let active = self.shown.panel.as_ref().and_then(|panel| {
             let What::Widget(Island::Mod(n)) = panel.what else { return None };
             let m = self.st.mods.get(n)?;
@@ -314,28 +335,48 @@ impl App {
                     return;
                 }
             }
-            if self.web_panel.0.is_some() || self.st.web_error.is_some() {
+            if self.web_panel.0.is_some() {
                 self.drop_mod_web()
             }
             return;
         };
-        if self.st.web_error == Some(n) {
+        let slot = grows_from(&self.st, monitor, &What::Widget(Island::Mod(n))).map_or(Slot::Pop, Slot::Bar);
+        self.sync_web_at(n, monitor, slot);
+    }
+
+    fn sync_web_at(&mut self, n: u16, monitor: isize, slot: Slot) {
+        let pinned = matches!(slot, Slot::Pinned(_));
+        if self.st.web_errors.contains(&n) {
             return;
         }
-        if self.web_panel.0.as_ref().and_then(|p| p.extension.get()).is_none_or(|s| s.slot != n) {
-            if self.start_mod_web(n, None).is_err() {
-                self.st.web_error = Some(n);
-                self.dirty |= views::topic::VIEW;
+        let web = if pinned { self.pinned_web.get(&n) } else { Some(&self.web_panel) };
+        let player = web.and_then(|web| web.0.as_ref()).filter(|p| p.extension.get().is_some_and(|src| src.slot == n));
+        let Some(p) = player else {
+            if !pinned {
+                self.drop_mod_web();
+            }
+            match self.create_mod_web(n, None) {
+                Ok(web) if pinned => {
+                    self.pinned_web.insert(n, web);
+                }
+                Ok(web) => self.web_panel = web,
+                Err(_) => {
+                    self.st.web_errors.push(n);
+                    self.dirty |= views::topic::VIEW;
+                }
             }
             return;
-        }
-        let p = self.web_panel.0.as_ref().unwrap();
+        };
         p.end_prime(true);
         match p.phase.get() {
             Phase::Loading => return,
             Phase::Failed => {
-                self.drop_mod_web();
-                self.st.web_error = Some(n);
+                if pinned {
+                    self.pinned_web.remove(&n);
+                } else {
+                    self.drop_mod_web();
+                }
+                self.st.web_errors.push(n);
                 self.dirty |= views::topic::VIEW;
                 return;
             }
@@ -343,7 +384,6 @@ impl App {
         }
         let Some(screen) = self.screen(monitor) else { return };
         let what = What::Widget(Island::Mod(n));
-        let slot = grows_from(&self.st, &what).map_or(Slot::Pop, Slot::Bar);
         let Some(panel) = screen.surface(slot).filter(|s| s.what == what) else { return };
         let area = surface::px(views::extensions::body(panel.rect), screen.scale);
         let origin = surface::px(panel.rect, screen.scale);
@@ -372,7 +412,7 @@ impl App {
                 p.status(Phase::Failed)
             }
             self.at(Tick::ModWeb, ready);
-        } else if p.present(input, area, scale).is_err() {
+        } else if p.present_in(screen, slot, area).is_err() {
             p.status(Phase::Failed)
         } else if src.muted.replace(false) {
             if let Some(web) = p.controller().and_then(|c| unsafe { c.CoreWebView2().ok() }) {
@@ -395,6 +435,8 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
     };
     let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    // This fixture needs a desktop where hover preloading is allowed.
+    app.st.wins.retain(|w| !is_cs2(&w.exe));
     app.load_mods_from(&crate::mods::examples());
     let local = app.st.mods.find("counter").unwrap().slot;
     let remote = app.st.mods.find("web-example").unwrap().slot;
@@ -421,7 +463,7 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
             app.sync_mod_web();
             let entry = app.st.mods.get(n).unwrap();
             assert!(
-                app.st.web_error.is_none() && entry.active && Instant::now() < until,
+                app.st.web_errors.is_empty() && entry.active && Instant::now() < until,
                 "panel {} failed {:?} {:?} {:?}",
                 n,
                 entry.error,
@@ -457,7 +499,62 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
         web.ExecuteScript(w!("document.getElementById('plus').click()"), None)?;
     }
     wait(&mut app, local, "1", true)?;
-    app.close(false);
+    // Middle-click inside the actual child HWND, not just the native title.
+    let player = app.web_panel.0.as_ref().unwrap();
+    unsafe {
+        let point = LPARAM(32 | 32 << 16);
+        if player.live.get().is_some() {
+            for msg in [WM_MBUTTONDOWN, WM_MBUTTONUP] {
+                SendMessageW(player.hwnd, msg, Some(WPARAM(0)), Some(point));
+            }
+        } else {
+            SendMessageW(player.hwnd, WM_PARENTNOTIFY, Some(WPARAM(WM_MBUTTONDOWN as usize)), Some(point));
+        }
+    }
+    while let Some(e) = win::next() {
+        app.input(e);
+    }
+    let what = What::Widget(Island::Mod(local));
+    let slot = app.shown.pin_for(&what).expect("WebView swallowed the middle click").slot;
+    app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+    app.poll_mods();
+    app.sync_mod_web();
+    assert!(app.panel().is_none());
+    app.mod_web_event(old, Some(String::new()));
+    assert!(app.shown.pin_for(&what).is_some());
+    app.mod_web_event(old, Some("add".into()));
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.st.mods.get(local).unwrap().view.label != "2" {
+        app.poll_mods();
+        assert!(Instant::now() < end, "detachment interrupted the running mod");
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    // A native menu above a pinned WebView must receive the pointer.
+    let panel = app.screens[0].surface(slot).unwrap().rect;
+    let child = app.pinned_web[&local].0.as_ref().unwrap().hwnd;
+    let inside_child = |x: i32, y: i32| unsafe {
+        use windows::Win32::Graphics::Gdi::*;
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let _ = GetWindowRgn(child, region);
+        let hit = PtInRegion(region, x, y).as_bool();
+        let _ = DeleteObject(region.into());
+        hit
+    };
+    app.open_menu(What::Menu(crate::state::Menu::Bar), at.monitor, panel.cx(), panel.cy());
+    app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+    app.sync_mod_web();
+    let screen = &app.screens[0];
+    let menu = screen.surface(Slot::Menu).unwrap().rect;
+    let body = views::extensions::body(panel);
+    let x = ((menu.x.max(body.x) + menu.right().min(body.right())) / 2. - body.x) * screen.scale;
+    let y = ((menu.y.max(body.y) + menu.bottom().min(body.bottom())) / 2. - body.y) * screen.scale;
+    assert!(!inside_child(x as i32, y as i32), "a hidden web control can intercept the menu");
+    app.close_menu();
+    app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+    app.sync_mod_web();
+    assert!(inside_child(x as i32, y as i32));
+    app.close_pinned(slot);
+    app.poll_mods();
     app.sync_mod_web();
     assert!(app.web_panel.0.is_none());
     app.mods_action(Action::Toggle(remote), at);
@@ -500,7 +597,7 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
     app.mods_action(Action::Revoke(remote), at);
     assert!(!app.st.mods.get(remote).unwrap().active && app.st.cfg.mods["web-example"].grant.is_empty());
     app.mods_action(Action::Click(local), at);
-    wait(&mut app, local, "1", true)?;
+    wait(&mut app, local, "2", true)?;
     let current = app.web_panel.0.as_ref().unwrap().extension.get().unwrap().generation;
     assert_ne!(old, current);
     app.mod_web_event(old, Some(String::new()));

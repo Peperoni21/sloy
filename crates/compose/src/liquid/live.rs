@@ -10,15 +10,33 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
+#[cfg(test)]
 pub(super) fn region(screen: Rect, scale: f32, panes: impl Iterator<Item = Rect>) -> Option<Rect> {
-    let area = panes.reduce(|a, b| {
+    region_with_margin(screen, scale, panes, Default::default())
+}
+
+pub(super) fn region_with_margin(screen: Rect, scale: f32, panes: impl Iterator<Item = Rect>, optics: smooth_shapes::color::Optics) -> Option<Rect> {
+    let padded = panes.map(|pane| {
+        // The soft interior samples nine 8 DIP steps plus a filter margin.
+        // Keep the original small crop on monitors with only a narrow bar.
+        let wide = pane.w.min(pane.h) > 56. * scale;
+        let margin = if optics.smooth {
+            64. + 38. * optics.blur
+        } else if wide {
+            80. * optics.blur.max(1.)
+        } else {
+            32.
+        };
+        let pad = (margin * scale).ceil();
+        pane.inset(-pad, -pad)
+    });
+    let area = padded.reduce(|a, b| {
         let (x, y) = (a.x.min(b.x), a.y.min(b.y));
         rect(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
     })?;
-    let pad = (32.0 * scale).ceil();
     // Align the mip grid while the island moves.
-    let low = |a: f32| ((a - pad) / 32.).floor().max(0.) * 32.;
-    let high = |a: f32, max: f32| (((a + pad) / 32.).ceil() * 32.).min(max);
+    let low = |a: f32| (a / 32.).floor().max(0.) * 32.;
+    let high = |a: f32, max: f32| ((a / 32.).ceil() * 32.).min(max);
     let (x, y) = (low(area.x), low(area.y));
     let (w, h) = (high(area.right(), screen.w) - x, high(area.bottom(), screen.h) - y);
     (w > 0. && h > 0.).then_some(rect(x, y, w, h))
@@ -133,8 +151,8 @@ pub(super) fn copy_region(gpu: &Gpu, source: &ID3D11Texture2D, area: Rect, image
     let region = D3D11_BOX { left: area.x as u32, top: area.y as u32, right: area.right() as u32, bottom: area.bottom() as u32, front: 0, back: 1 };
     unsafe {
         gpu.context.CopySubresourceRegion(&target.image, 0, 0, 0, 0, source, 0, Some(&region));
-        gpu.context.GenerateMips(&target.view);
     }
+    target.refresh(gpu);
     Ok(())
 }
 

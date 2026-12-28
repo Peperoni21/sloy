@@ -8,7 +8,7 @@ authors.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "sloy"
+name = "layers"
 path = "src/main.rs"
 
 [dependencies]

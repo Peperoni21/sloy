@@ -30,7 +30,8 @@ pub struct Cx<'a> {
 
 const TILE: f32 = 480.0;
 /// How much an icon grows right under the pointer.
-const GROWTH: f32 = 1.4;
+pub(crate) const GROWTH: f32 = 1.4;
+pub(crate) const REACH: f32 = 92.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -284,6 +285,7 @@ pub struct Page {
     reveal: Option<SpriteVisual>,
     pub music_host: Option<ContainerVisual>,
     handoff: Option<Layer>,
+    pin: Option<(ShapeVisual, Layer)>,
     pub reflection: Option<Rc<crate::music::reflection::Reflection>>,
     above: ContainerVisual,
     chrome: Layer,
@@ -316,6 +318,7 @@ impl Page {
             reveal: None,
             music_host: None,
             handoff: None,
+            pin: None,
             reflection: None,
             above,
             chrome,
@@ -409,10 +412,17 @@ impl Page {
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
+            ui.pinned = self.pin.is_some();
             views::draw(&mut ui, w);
             out = ui.out;
         })?;
         self.out = out;
+        if let Some((_, button)) = &self.pin {
+            if let Some(spot) = self.out.spots.iter().find(|s| matches!(s.act, crate::state::Act::Close)) {
+                let (x, y) = spot.r.center_point();
+                button.visual.SetOffset(Vector3 { X: ((x - 16.) * k).round(), Y: ((y - 16.) * k).round(), Z: 0. })?;
+            }
+        }
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
@@ -436,6 +446,11 @@ impl Page {
                     self.body = Some(b);
                 }
                 self.body.as_mut().unwrap().paint(cx, w, true)?;
+                if let (What::Settings(page), Some((target, r))) = (w, cx.st.setting) {
+                    if *page == target && swap {
+                        self.body.as_mut().unwrap().show(cx, w, r)?;
+                    }
+                }
             }
             None => {
                 if let Some(b) = self.body.take() {
@@ -597,8 +612,8 @@ impl Page {
                     }
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
-                        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                        if cx.st.bar_on(cx.ctx.monitor).magnify && !cx.motion.reduced {
+                            cx.lens.attach(&holder.cast()?, REACH * k, GROWTH)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -639,7 +654,7 @@ impl Page {
 
     /// The side of a picture that is towards the edge of the screen.
     fn ground(&self, cx: &Cx, h: f32) -> f32 {
-        if cx.st.cfg.bar.edge == Edge::Bottom {
+        if cx.st.bar_on(cx.ctx.monitor).edge == Edge::Bottom {
             h
         } else {
             0.0
@@ -648,7 +663,7 @@ impl Page {
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
-        let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
+        let up = if cx.st.bar_on(cx.ctx.monitor).edge == Edge::Bottom { cx.scale } else { -cx.scale };
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
@@ -662,7 +677,7 @@ impl Page {
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
     pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
+        let down = if cx.st.bar_on(cx.ctx.monitor).edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
             let Some((_, p)) = &l.pic else { continue };
             let far = (l.sprite.r.cx() - x).abs();
@@ -879,6 +894,29 @@ impl Page {
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
         let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
+        if let Some((rim, _)) = &self.pin {
+            let _ = glass.above.Children().and_then(|c| c.Remove(rim));
+        }
+    }
+    fn add_pin(&mut self, cx: &Cx, glass: &Glass, time: Duration) -> Result<()> {
+        let button = cx.gfx.layer()?;
+        let pal = cx.st.pal;
+        button.paint(32., 32., cx.scale, |p| {
+            let r = p.area().inset(2., 2.);
+            p.fill(r, 14., pal.accent.alpha(if pal.dark { 0.21 } else { 0.14 }));
+            p.stroke(r, 14., 1., pal.accent.alpha(0.42));
+            p.icon(crate::ui::g::CLOSE, r, 13., pal.text);
+        })?;
+        if !time.is_zero() {
+            let center = 16. * cx.scale;
+            button.visual.SetCenterPoint(Vector3 { X: center, Y: center, Z: 0. })?;
+            fade(&button.visual, Some(0.), 1., time.mul_f32(0.65), time / 8)?;
+            zoom(&button.visual, Some(0.78), 1., time.mul_f32(0.85))?;
+        }
+        self.root.Children()?.InsertAtTop(&button.visual)?;
+        let light = glass.pin_light(pal.accent, cx.scale, time)?;
+        self.pin = Some((light, button));
+        Ok(())
     }
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         // Touching the compositor without need would wake this thread again, forever.
@@ -905,6 +943,16 @@ pub struct Surface {
 }
 
 impl Surface {
+    fn decorate(glass: &Glass, cx: &Cx, style: &GlassStyle, what: &What) -> Result<()> {
+        glass.set_motion(cx.motion, cx.scale);
+        if let What::Island(i) = what {
+            let bar = cx.st.bar_on(cx.ctx.monitor);
+            glass.decorate(style, &cx.st.pal, cx.st.bar_background(cx.ctx.monitor, *i), bar.shows(smooth_core::config::BarPart::Shadow))
+        } else {
+            glass.style(style, &cx.st.pal)
+        }
+    }
+
     /// The compositor and the page get the same frame for one refresh before
     /// WebView2 is parked. The player retains the bitmap for the next reveal.
     pub fn stage_music(&mut self, gfx: &Rc<Gfx>, scale: f32, image: &smooth_compose::Bitmap) -> Result<()> {
@@ -941,19 +989,40 @@ impl Surface {
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        Self::decorate(&glass, cx, style, what)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, cx.ctx.monitor, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
-    fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+    pub fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
     }
+    pub fn detach(&mut self, cx: &Cx, r: Rect) -> Result<()> {
+        self.page.finish_reveal(&self.glass)?;
+        self.page.hover(cx, None)?;
+        self.page.add_pin(cx, &self.glass, cx.motion.bloom())?;
+        self.page.paint(cx, &self.glass, &self.what, r, false)?;
+        self.rect = r;
+        self.glass.separate();
+        self.glass.morph(self.shape(cx, r), cx.motion.unfold())
+    }
+    /// A fast reopen can reuse a departing widget as an ordinary popover.
+    pub fn clear_pin(&mut self, cx: &Cx) -> Result<()> {
+        if let Some((light, button)) = self.page.pin.take() {
+            self.glass.above.Children()?.Remove(&light)?;
+            self.page.root.Children()?.Remove(&button.visual)?;
+            self.page.paint(cx, &self.glass, &self.what, self.rect, false)?;
+        }
+        Ok(())
+    }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
-    pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
-        let key = views::key(cx.st, what);
+    pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>, defer_motion: bool) -> Result<()> {
+        if matches!(what, What::Island(i) if *i != smooth_core::config::Island::Pill) && self.what == *what && self.rect == r && dirty & views::topics(what) == 0 {
+            return if defer_motion { Ok(()) } else { self.glass.move_to(self.shape(cx, r), spring) };
+        }
+        let key = views::key(cx.st, cx.ctx.monitor, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
         let welcome = self.what == What::Welcome(SetupStep::Splash) && *what == What::Welcome(SetupStep::Intro) && !cx.motion.reduced;
@@ -1005,9 +1074,10 @@ impl Surface {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
-                    v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    if !self.glass.refractive() {
+                        v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
+                        zoom(v, Some(0.95), 1.0, into * 3)?;
+                    }
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
@@ -1019,6 +1089,8 @@ impl Surface {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;
+        let target = self.shape(cx, r);
+        let travel = || self.glass.shape(Instant::now()).travel_to(target, cx.scale);
         if opening {
             self.page.finish_reveal(&self.glass)?;
             self.glass.reveal_page(&self.page.root)?;
@@ -1036,20 +1108,34 @@ impl Surface {
             if !other {
                 fade(&self.page.above, None, 1.0, cx.motion.content_in(), Duration::ZERO)?;
             }
-            return self.glass.morph(self.shape(cx, r), cx.motion.music_open());
+        }
+        if defer_motion {
+            return Ok(());
+        }
+        if opening {
+            let timing = cx.motion.music_open();
+            return self.glass.morph(target, if self.glass.refractive() { timing.for_distance(travel(), 584.) } else { timing });
         }
         if narrowing {
-            return self.glass.morph(self.shape(cx, r), cx.motion.music_narrow());
+            let timing = cx.motion.music_narrow();
+            return self.glass.morph(target, if self.glass.refractive() { timing.for_distance(travel(), 600.) } else { timing });
         }
-        self.glass.move_to(self.shape(cx, r), spring)
+        if spring.is_some() && self.glass.refractive() && (other || sized) {
+            let timing = if matches!(what, What::Island(_)) { cx.motion.fold() } else { cx.motion.unfold() };
+            return self.glass.morph(target, timing.for_distance(travel(), 400.));
+        }
+        self.glass.move_to(target, spring)
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+        Self::decorate(&self.glass, cx, style, &self.what)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
+        if self.page.pin.is_some() {
+            next.add_pin(cx, &self.glass, Duration::ZERO)?;
+        }
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll)?;

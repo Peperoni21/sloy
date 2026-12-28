@@ -74,7 +74,7 @@ pub fn draw(ui: &mut Ui) {
         ui.para(e, rect(r.x, r.y + 16.0, r.w, r.h - 16.0), 12.5, c.bad);
     }
     if newer {
-        let text = if u.stage == Stage::Downloaded { tr("The update will install on the next launch.") } else { tr("Updating now restarts SLOY and updates its bundled mods.") };
+        let text = if u.stage == Stage::Downloaded { tr("The update will install on the next launch.") } else { tr("Updating now restarts Layers and updates its bundled mods.") };
         let hint = a.cut_bottom(48.0);
         ui.para(text, rect(hint.x, hint.y + 8.0, hint.w, hint.h - 8.0), 13.0, c.dim);
     }

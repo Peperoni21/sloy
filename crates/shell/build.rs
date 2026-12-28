@@ -8,7 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=res");
     let mut r = winresource::WindowsResource::new();
     r.set_icon("res/sloy.ico").set_manifest_file("res/smooth.manifest");
-    r.set("ProductName", "SLOY").set("FileDescription", "SLOY desktop shell").set("OriginalFilename", "sloy.exe").set("LegalCopyright", "Smooth and SLOY contributors, GPL-3.0");
+    r.set("ProductName", "Layers").set("FileDescription", "Layers desktop shell").set("OriginalFilename", "layers.exe").set("LegalCopyright", "Smooth and Layers contributors, GPL-3.0");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         std::fs::create_dir_all(out.join("res")).unwrap();

@@ -32,15 +32,18 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 }
 
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    let name = if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() { APP } else { smooth_core::LEGACY_APP };
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, name).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, smooth_core::LEGACY_APP);
     if on {
         util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        util::reg_delete(HKEY_CURRENT_USER, RUN, smooth_core::LEGACY_APP);
         Ok(())
     }
 }
@@ -49,10 +52,14 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\SLOY")
+    let layers = folder("LOCALAPPDATA", r"Programs\Layers");
+    let legacy = folder("LOCALAPPDATA", r"Programs\SLOY");
+    if layers.exists() || !legacy.exists() { layers } else { legacy }
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\SLOY.lnk")
+    let layers = folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Layers.lnk");
+    let legacy = folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\SLOY.lnk");
+    if layers.exists() || !legacy.exists() { layers } else { legacy }
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -64,7 +71,7 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("SLOY is still running")))
+    Err(wrong(tr("Layers is still running")))
 }
 
 fn copy_program(from: &Path, to: &Path) -> Done {
@@ -100,7 +107,7 @@ fn music_installation_keeps_the_webview_loader_beside_smooth() {
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("sloy.exe"));
+    let (from, to) = (exe(), home().join("layers.exe"));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -124,7 +131,7 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() || util::reg_text(HKEY_CURRENT_USER, RUN, smooth_core::LEGACY_APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
@@ -134,7 +141,7 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("sloy.exe");
+    let to = home().join("layers.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -146,10 +153,10 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove SLOY from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Layers from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("sloy.exe");
+    let to = home().join("layers.exe");
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
@@ -162,11 +169,11 @@ pub fn uninstall() -> Done {
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let data = util::data_dir();
-    let ours = util::home_override().is_none() && data.file_name().and_then(|n| n.to_str()) == Some(APP) && data.exists();
+    let ours = util::home_override().is_none() && data.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == APP || n == smooth_core::LEGACY_APP) && data.exists();
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(data);
     }
-    ask(tr("SLOY has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Layers has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -184,7 +191,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("SLOY"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Layers"), MB_OK | MB_ICONERROR);
     }
 }
 

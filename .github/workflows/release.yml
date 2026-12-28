@@ -26,16 +26,16 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked --workspace
-      - name: Bundle SLOY and the mod packages
+      - name: Bundle Layers and the mod packages
         shell: pwsh
         run: |
           ./packaging/Build-Mods.ps1 -Name SLOY-Win11-x64
-          ./out/SLOY-Win11-x64/sloy.exe --check-mods | Out-Host
+          ./out/SLOY-Win11-x64/layers.exe --check-mods | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Invalid mod packages' }
       - name: It says what it should
-        run: test "$(target/release/sloy.exe --version | tr -d '\r')" = "SLOY ${TAG#v}"
+        run: test "$(target/release/layers.exe --version | tr -d '\r')" = "Layers ${TAG#v}"
       - name: Publish the release if it has no existing entry
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" out/SLOY-Win11-x64.zip --verify-tag --title "SLOY ${TAG#v}" --notes-file notes.md
+            gh release create "$TAG" out/SLOY-Win11-x64.zip --verify-tag --title "Layers ${TAG#v}" --notes-file notes.md
           fi

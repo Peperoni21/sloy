@@ -118,8 +118,24 @@ pub fn readable(mut out: Color) -> Color {
     out
 }
 
+/// Optical controls shared by the desktop, the settings preview and offscreen rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Optics {
+    pub smooth: bool,
+    pub blur: f32,
+    pub fringe: f32,
+    pub stretch: f32,
+}
+
+impl Default for Optics {
+    fn default() -> Self {
+        Self { smooth: false, blur: 1., fringe: 1., stretch: 0. }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
+    pub optics: Optics,
     pub dark: bool,
     pub text: Color,
     pub dim: Color,
@@ -137,6 +153,9 @@ pub struct Palette {
     pub on_accent: Color,
     /// Glass tint, top and bottom.
     pub tint: (Color, Color),
+    /// Extra transmission below the default tint. The native fallback
+    /// keeps its own opacity floor, including the light theme adjustment.
+    pub liquid_clarity: f32,
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
@@ -146,14 +165,29 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Colour behind the subtitle of an enabled quick setting. A bright accent
+    /// on dark glass (or a deep one on light glass) can wash out small type.
+    pub fn active_tile(&self, liquid: bool) -> Color {
+        let opacity = if self.dark { 0.17_f32 } else { 0.12 };
+        if !liquid {
+            return self.accent.alpha(opacity);
+        }
+        let light = self.accent.luminance();
+        let limit = if self.dark { 0.20 - 0.15 * light } else { 0.05 + 0.30 * light };
+        self.accent.alpha(opacity.min(limit))
+    }
+
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
+        let t = ((0.62 - strength) / (0.62 - 0.30)).clamp(0., 1.);
+        let liquid_clarity = t * t * (3. - 2. * t);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
             let base = rgb(0x252c49).mix(Color::from_hsl(h, 0.25, 0.14), 0.36);
             let deep = rgb(0x11162b).mix(Color::from_hsl(h, 0.22, 0.08), 0.32);
             Self {
+                optics: Optics::default(),
                 dark,
                 text: rgb(0xf6f6f8),
                 dim: Color::WHITE.alpha(0.80),
@@ -167,6 +201,7 @@ impl Palette {
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
+                liquid_clarity,
                 solid: Color::from_hsl(h, 0.10, 0.09),
                 rim: rgb(0xdce5ff).alpha(0.42),
                 good: rgb(0x4ade80),
@@ -182,6 +217,7 @@ impl Palette {
                 accent = accent.mix(Color::BLACK, 0.06);
             }
             Self {
+                optics: Optics::default(),
                 dark,
                 text: rgb(0x16161a),
                 dim: rgb(0x12182a).alpha(0.76),
@@ -195,6 +231,7 @@ impl Palette {
                 accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
+                liquid_clarity,
                 solid: Color::from_hsl(h, 0.16, 0.95),
                 rim: Color::WHITE.alpha(0.7),
                 good: rgb(0x16a34a),

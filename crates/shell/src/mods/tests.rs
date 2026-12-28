@@ -34,6 +34,7 @@ fn profile_keeps_custom_mod_settings_and_position_across_release_folders() {
     assert!(cfg.mods["window-tools"].in_profile);
     cfg.bar.order.retain(|i| *i != Island::Mod(slot));
     cfg.bar.order.insert(1, Island::Mod(slot));
+    cfg.bar.bare_mods.push("window-tools".into());
     let file = profile.join("config.toml");
     cfg.save(&file).unwrap();
     let mut cfg = Config::load(&file);
@@ -43,11 +44,21 @@ fn profile_keeps_custom_mod_settings_and_position_across_release_folders() {
     let m = reg.items.iter_mut().find(|m| m.id() == "window-tools").unwrap();
     assert_ne!(m.slot, slot);
     assert_eq!(cfg.bar.order[1], Island::Mod(m.slot));
+    assert_eq!(cfg.bar.bare_mods, ["window-tools"]);
     let p = &cfg.mods["window-tools"];
     assert!(p.enabled && !m.option("preload"));
     m.start(p).unwrap();
     assert!(m.active && m.js.is_none());
     assert_eq!(m.package.digest, original.digest);
+    let restored = m.slot;
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
+    let mut st = crate::state::State::new(cfg.clone(), look);
+    st.mods = reg;
+    assert!(st.bar_island(0, Island::Mod(restored)));
+    assert!(!st.bar_background(0, Island::Mod(restored)));
+    assert!(st.bar_background(0, Island::Apps));
+    st.cfg.bar.hidden_mods.push("window-tools".into());
+    assert!(!st.bar_island(0, Island::Mod(restored)));
     std::fs::write(profile.join("mods/window-tools/main.js"), "function onEvent() {}").unwrap();
     let mut again = scan(&mut cfg, &v1);
     assert!(again.find("counter").is_none());
@@ -169,6 +180,13 @@ fn mods_hover_and_native_window_buttons() -> windows::core::Result<()> {
     let slot = app.st.mods.find("lazy").unwrap().slot;
     grant(&mut app, slot);
     draw(&mut app)?;
+    // App::new sees real desktop windows even in a hands-off session. Exercise
+    // the in-game guard, then model a desktop without CS2 for the preload test.
+    app.st.wins.push(wins::Win { hwnd: 0, title: String::new(), aumid: String::new(), exe: "cs2.exe".into(), pid: 0, minimized: true, monitor: at.monitor });
+    hover(&mut app, slot);
+    assert!(!app.waiting(Tick::ModPrime));
+    app.point(0, None);
+    app.st.wins.retain(|w| !wins::is_cs2(&w.exe));
     hover(&mut app, slot);
     assert!(app.waiting(Tick::ModPrime));
     app.point(0, None);
@@ -282,7 +300,23 @@ fn mods_live_toggle_drag_and_preserve_music() -> windows::core::Result<()> {
     draw(&mut app)?;
     assert_eq!(app.panel(), Some(&What::Widget(island)));
     assert!(app.screens[0].surface(Slot::Bar(island)).unwrap().page.out.spots.iter().any(|s| matches!(s.act, Act::Mod(Action::Button(..)))));
-    app.close(false);
+    app.poll_mods();
+    assert!(app.st.mods.get(focus).unwrap().panel_open);
+    let panel = app.screens[0].surface(Slot::Bar(island)).unwrap();
+    let (x, y) = (panel.rect.cx() * app.screens[0].scale, panel.rect.cy() * app.screens[0].scale);
+    app.input(Ev::Press(h, Button::Middle, x as i32, y as i32));
+    app.input(Ev::Release(h, Button::Middle, x as i32, y as i32));
+    draw(&mut app)?;
+    app.poll_mods();
+    let slot = app.shown.pin_for(&What::Widget(island)).unwrap().slot;
+    assert!(app.st.mods.get(focus).unwrap().panel_open);
+    assert!(app.screens[0].surface(slot).unwrap().page.out.spots.iter().any(|s| matches!(s.act, Act::Mod(Action::Button(..)))));
+    app.load_mods_from(&root);
+    draw(&mut app)?;
+    assert_eq!(app.shown.pin_for(&What::Widget(island)).map(|p| p.slot), Some(slot));
+    app.close_pinned(slot);
+    app.poll_mods();
+    assert!(!app.st.mods.get(focus).unwrap().panel_open);
     app.mods_action(Action::Toggle(focus), at);
     app.mods_action(Action::Toggle(music), at);
     draw(&mut app)?;

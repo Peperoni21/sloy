@@ -2,12 +2,12 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 
 # The caller has verified the archive. Only write the runtime files listed by
-# SLOY, never a path taken from a ZIP entry. Build-Mods wraps them in one folder.
+# Layers, never a path taken from a ZIP entry. Build-Mods wraps them in one folder.
 $archive = [IO.Compression.ZipArchive]::new([Console]::OpenStandardInput(), [IO.Compression.ZipArchiveMode]::Read)
 try {
-    $exe = @($archive.Entries | Where-Object { $_.FullName -cmatch '^[A-Za-z0-9][A-Za-z0-9.-]+/sloy\.exe$' })
-    if ($exe.Count -ne 1) { throw 'Expected one SLOY distribution' }
-    $prefix = $exe[0].FullName.Substring(0, $exe[0].FullName.Length - 'sloy.exe'.Length)
+    $exe = @($archive.Entries | Where-Object { $_.FullName -cmatch '^[A-Za-z0-9][A-Za-z0-9.-]+/layers\.exe$' })
+    if ($exe.Count -ne 1) { throw 'Expected one Layers distribution' }
+    $prefix = $exe[0].FullName.Substring(0, $exe[0].FullName.Length - 'layers.exe'.Length)
     $buffer = [byte[]]::new(65536)
     foreach ($name in $env:SLOY_UPDATE_FILES.Split('|')) {
         $key = $prefix + $name

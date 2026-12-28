@@ -27,7 +27,7 @@ pub mod topic {
     pub const SOUND: u32 = 1 << 2;
     pub const NET: u32 = 1 << 3;
     pub const POWER: u32 = 1 << 4;
-    pub const STATS: u32 = 1 << 5;
+    pub const CPU: u32 = 1 << 5;
     pub const APPS: u32 = 1 << 6;
     pub const ICONS: u32 = 1 << 7;
     pub const NOTES: u32 = 1 << 8;
@@ -49,6 +49,11 @@ pub mod topic {
     pub const INPUT_LANGUAGE: u32 = 1 << 26;
     pub const MODS: u32 = 1 << 27;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const POSITION: u32 = 1 << 25;
+    pub const MEMORY: u32 = 1 << 28;
+    pub const DISKS: u32 = 1 << 29;
+    pub const TRAFFIC: u32 = 1 << 30;
+    pub const STATS: u32 = CPU | MEMORY | DISKS | TRAFFIC;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -88,16 +93,19 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Mod(_)) => MODS,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Island(I::Memory) => MEMORY,
+        What::Island(I::Cpu) => CPU,
+        What::Island(I::Disk) => DISKS,
+        What::Island(I::Network) => TRAFFIC,
+        What::Widget(i @ (I::Memory | I::Cpu | I::Disk | I::Network)) => topics(&What::Island(*i)) | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(I::Mod(_)) => MODS | VIEW,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS,
-        What::Player => MEDIA | ICONS | MODS | VIEW,
+        What::Home => MEDIA | POSITION | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS | SOUND,
+        What::Player => MEDIA | POSITION | ICONS | MODS | VIEW | SOUND,
         What::Music => VIEW | MEDIA,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
@@ -111,7 +119,8 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | INPUT_LANGUAGE,
+        What::Settings(Page::Look) | What::Welcome(SetupStep::Appearance | SetupStep::Panel) => VIEW | EDIT | ICONS | UPDATE | INPUT_LANGUAGE,
+        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -143,12 +152,12 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
-pub fn key(st: &State, w: &What) -> Key {
+pub fn key(st: &State, monitor: isize, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
-            match st.pill() {
-                Pill::Media if st.cfg.bar.show_track && st.cfg.bar.track_title => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+            match st.pill(monitor) {
+                Pill::Media if st.bar_on(monitor).show_track && st.bar_on(monitor).track_title => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 p => format!("{p:?}"),
@@ -162,7 +171,7 @@ pub fn key(st: &State, w: &What) -> Key {
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
-        What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Settings(p) => ("settings".into(), format!("{p:?}:{}:{:?}", !st.draft(Field::Settings).trim().is_empty(), st.editing_display)),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -261,21 +270,34 @@ pub fn body(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     #[test]
+    fn perf_counters_refresh_independently() {
+        let metrics = [Island::Cpu, Island::Disk, Island::Memory, Island::Network];
+        for i in metrics {
+            let mask = topics(&What::Island(i));
+            assert_ne!(mask & topic::STATS, 0);
+            assert_ne!(mask & topics(&What::Widget(i)), 0);
+            for other in metrics.into_iter().filter(|j| *j != i) {
+                assert_eq!(mask & topics(&What::Island(other)), 0);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
-        let home = key(&st, &What::Home);
+        let home = key(&st, 0, &What::Home);
         st.tab = Tab::Todo;
-        let todo = key(&st, &What::Home);
+        let todo = key(&st, 0, &What::Home);
         assert_eq!(change(&home, &todo), Change::Content);
         st.month = true;
-        assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
-        assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
-        let clips = key(&st, &What::Clips);
+        assert_eq!(change(&todo, &key(&st, 0, &What::Home)), Change::InPlace);
+        assert_eq!(change(&key(&st, 0, &What::Settings(Page::General)), &key(&st, 0, &What::Settings(Page::Look))), Change::Content);
+        let clips = key(&st, 0, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;
-        assert_eq!(change(&clips, &key(&st, &What::Clips)), Change::Content);
-        assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
-        assert_eq!(change(&key(&st, &What::Welcome(SetupStep::Intro)), &key(&st, &What::Welcome(SetupStep::Appearance))), Change::Page);
-        assert_eq!(change(&home, &key(&st, &What::Settings(Page::General))), Change::Page);
+        assert_eq!(change(&clips, &key(&st, 0, &What::Clips)), Change::Content);
+        assert_eq!(change(&key(&st, 0, &What::Quick(Quick::Main)), &key(&st, 0, &What::Quick(Quick::Wifi))), Change::Page);
+        assert_eq!(change(&key(&st, 0, &What::Welcome(SetupStep::Intro)), &key(&st, 0, &What::Welcome(SetupStep::Appearance))), Change::Page);
+        assert_eq!(change(&home, &key(&st, 0, &What::Settings(Page::General))), Change::Page);
     }
 }

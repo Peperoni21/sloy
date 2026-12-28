@@ -38,12 +38,25 @@ pub struct Process {
     pub memory: u64,
 }
 
+/// The counters currently consumed by a bar or an open details panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measures {
+    pub cpu: bool,
+    pub memory: bool,
+    pub disks: bool,
+    /// Physical drive counters are separate from logical volume capacity.
+    pub disk_activity: bool,
+    pub network: bool,
+}
+
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: std::collections::HashMap<u32, (i64, i64)>,
+    #[cfg(test)]
+    activity_samples: usize,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
 }
@@ -62,29 +75,57 @@ fn cpu_times() -> (u64, u64) {
 
 impl Sampler {
     pub fn sample(&mut self) -> Stats {
-        let (idle, total) = cpu_times();
-        let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
-        let first = self.cpu.1 == 0;
-        self.cpu = (idle, total);
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        unsafe {
-            let _ = GlobalMemoryStatusEx(&mut m);
+        self.sample_for(Measures { cpu: true, memory: true, disks: true, disk_activity: true, network: true })
+    }
+
+    pub fn sample_for(&mut self, want: Measures) -> Stats {
+        let mut out = Stats::default();
+        if want.cpu {
+            let (idle, total) = cpu_times();
+            let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
+            if self.cpu.1 != 0 && dt > 0 {
+                out.cpu = 1. - di as f32 / dt as f32;
+            }
+            self.cpu = (idle, total);
+        } else {
+            self.cpu = (0, 0);
         }
-        let (rx, tx) = traffic();
-        let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
+        if want.memory {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            unsafe {
+                let _ = GlobalMemoryStatusEx(&mut m);
+            }
+            out.mem_total = m.ullTotalPhys;
+            out.mem_used = m.ullTotalPhys - m.ullAvailPhys;
         }
-        self.net = Some((rx, tx, now));
-        let mut disks = disks();
-        self.activity(&mut disks);
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
+        if want.network {
+            let (rx, tx) = traffic();
+            let now = Instant::now();
+            if let Some((r0, t0, at)) = self.net {
+                let s = (now - at).as_secs_f64().max(0.001);
+                (out.down, out.up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
+            }
+            self.net = Some((rx, tx, now));
+        } else {
+            self.net = None;
+        }
+        if want.disks {
+            out.disks = disks();
+        }
+        if want.disks && want.disk_activity {
+            self.activity(&mut out.disks);
+        } else {
+            self.drives.clear();
+        }
+        out
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
     fn activity(&mut self, disks: &mut [Disk]) {
+        #[cfg(test)]
+        {
+            self.activity_samples += 1;
+        }
         let mut seen = std::collections::HashMap::new();
         for d in disks {
             let Some(n) = drive(d.letter) else { continue };
@@ -209,6 +250,31 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_counters_are_skipped_and_deltas_restart() {
+        let mut sampler = Sampler { cpu: (1, 2), net: Some((5, 6, Instant::now())), ..Default::default() };
+        sampler.drives.insert(0, (1, 2));
+        let s = sampler.sample_for(Measures { memory: true, ..Default::default() });
+        assert!(s.mem_total > 0 && s.disks.is_empty());
+        assert!(sampler.net.is_none() && sampler.drives.is_empty());
+        assert_eq!(sampler.cpu, (0, 0));
+        let s = sampler.sample_for(Measures { cpu: true, ..Default::default() });
+        assert_eq!(s, Stats::default());
+        assert!(sampler.cpu.1 > 0);
+    }
+    #[test]
+    fn free_space_badge_skips_physical_drive_counters() {
+        let mut sampler = Sampler::default();
+        sampler.drives.insert(999, (1, 2));
+        let stats = sampler.sample_for(Measures { disks: true, ..Default::default() });
+        assert_eq!(sampler.activity_samples, 0);
+        assert!(sampler.drives.is_empty());
+        assert!(stats.disks.iter().all(|d| d.busy == 0.));
+        sampler.sample();
+        assert_eq!(sampler.activity_samples, 1);
+    }
+
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

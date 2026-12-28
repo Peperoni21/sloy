@@ -2,8 +2,8 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
-use smooth_core::date::Date;
+use smooth_core::config::{Agents, AppsOn, BarPart, BarSize, BarStyle, Config, Island};
+use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
@@ -55,6 +55,7 @@ pub enum SetupStep {
     Splash,
     Intro,
     Appearance,
+    Panel,
     Music,
     SignIn,
     Windows,
@@ -65,7 +66,8 @@ impl SetupStep {
         Act::Open(What::Welcome(match self {
             Self::Splash => Self::Intro,
             Self::Intro => Self::Appearance,
-            Self::Appearance => Self::Music,
+            Self::Appearance => Self::Panel,
+            Self::Panel => Self::Music,
             Self::Music => Self::Windows,
             Self::SignIn => Self::Music,
             Self::Windows => return Act::FinishSetup,
@@ -100,9 +102,19 @@ pub enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Overview,
     General,
+    Startup,
     Look,
+    Effects,
+    Motion,
     Bar,
+    BarIslands,
+    BarDetails,
+    BarBehavior,
+    Displays,
+    Quick,
+    QuickActions,
     Home,
     Search,
     Alerts,
@@ -111,10 +123,8 @@ pub enum Page {
     Feeds,
     Privacy,
     Mods,
+    Spaces,
     About,
-}
-impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Mods, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,9 +135,17 @@ pub enum Tab {
     Notes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalendarPage {
+    Months,
+    Years,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    Settings,
+    SpaceName,
     Todo,
     Agenda,
     Timer,
@@ -147,12 +165,16 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    PlayerVolume,
     Brightness(isize),
     App(String),
     Seek,
     Tint,
     Refraction,
-    IconSize,
+    Blur,
+    Fringe,
+    Stretch,
+    Bar(BarSize, Option<String>),
 }
 
 impl Slide {
@@ -161,7 +183,7 @@ impl Slide {
     pub fn rail(&self, hit: Rect) -> Rect {
         let half: f32 = match self {
             Self::Seek => 6.0,
-            Self::App(_) => 7.0,
+            Self::App(_) | Self::PlayerVolume => 7.0,
             _ => 10.0,
         };
         hit.inset(half.min(hit.w * 0.25), 0.0)
@@ -187,7 +209,12 @@ pub enum Act {
     Mod(crate::mods::Action),
     Music(crate::music::Command),
     FinishSetup,
+    SetupGlass,
     Open(What),
+    Setting(Page, Rect),
+    EditDisplay(Option<String>),
+    OpenSpace(usize),
+    RemoveSpace(usize),
     Toggle(What),
     Close,
     App(String),
@@ -224,6 +251,7 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    TodoClear,
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
@@ -232,6 +260,7 @@ pub enum Act {
     CopyCode,
     Day(Date),
     Month,
+    PickDate(Option<CalendarPage>, i32),
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -246,6 +275,7 @@ pub enum Act {
     Output(String),
     Mixer,
     MoreQuick,
+    CustomizeQuick,
     SideBySide,
     Mute,
     MuteApp(String, bool),
@@ -378,21 +408,24 @@ pub enum Pill {
     Code,
     Timer,
     Media,
-    Next(usize),
+    Next(i64, String),
     Idle,
 }
 
 #[derive(PartialEq)]
 pub struct BarDisplay {
     pub monitor: os::util::Monitor,
+    pub refresh_hz: f64,
     pub key: String,
     pub enabled: bool,
 }
 
 pub struct State {
+    /// Elapsed time in a rendered scene. The live shell uses the system clocks.
+    pub frame_time: Option<Duration>,
     pub cfg: Config,
     pub mods: crate::mods::Registry,
-    pub web_error: Option<u16>,
+    pub web_errors: Vec<u16>,
     pub look: os::util::SystemLook,
     pub intro_started: Option<Instant>,
     pub preview_edge: smooth_motion::Animated,
@@ -455,6 +488,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub volume_of: Option<(String, f32)>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -478,7 +512,11 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    pub calendar_page: Option<CalendarPage>,
     pub drafts: BTreeMap<Field, TextBox>,
+    pub setting: Option<(Page, Rect)>,
+    pub editing_display: Option<String>,
+    pub setup_glass: bool,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -497,10 +535,76 @@ pub struct State {
 }
 
 impl State {
+    pub fn apply_optics(&mut self) {
+        use smooth_core::config::{Glass, LiquidPreset, MotionStyle};
+        let look = &self.cfg.look;
+        let liquid = self.look.transparency && look.glass == Glass::Liquid;
+        let smooth = liquid && look.liquid_preset == LiquidPreset::Smooth;
+        let stretch = if smooth && self.animations() && look.style == MotionStyle::Springy { look.stretch } else { 0. };
+        self.pal.optics = if liquid {
+            smooth_core::color::Optics { smooth, blur: look.blur, fringe: look.fringe, stretch }
+        } else {
+            Default::default()
+        };
+    }
+
+    pub fn apply_look(&mut self) -> smooth_motion::Motion {
+        use smooth_core::config::{Lang, MotionSpeed, MotionStyle, Theme};
+        use smooth_motion::{Motion, Speed, Style};
+        let (cfg, sys) = (&self.cfg, self.look);
+        smooth_core::i18n::set_language(match cfg.general.language {
+            Lang::Auto => sys.language,
+            selected => selected,
+        });
+        let dark = match cfg.look.theme {
+            Theme::Dark => true,
+            Theme::Light => false,
+            Theme::Auto => sys.dark,
+        };
+        let accent = match cfg.look.accent.as_str() {
+            "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
+            c => Color::parse(c),
+        };
+        self.pal = Palette::new(dark, accent.unwrap_or(self.accent), cfg.look.tint);
+        self.apply_optics();
+        let cfg = &self.cfg;
+        Motion {
+            style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
+            speed: match cfg.look.speed {
+                MotionSpeed::Relaxed => Speed::Relaxed,
+                MotionSpeed::Normal => Speed::Normal,
+                MotionSpeed::Snappy => Speed::Snappy,
+            },
+            reduced: !self.animations(),
+        }
+    }
+
+    pub fn track_position(&self, track: &os::media::Track) -> f64 {
+        let Some(elapsed) = self.frame_time else { return track.now() };
+        let position = track.position + if track.playing { elapsed.as_secs_f64() } else { 0.0 };
+        if track.duration > 0.0 { position.min(track.duration) } else { position }
+    }
+
+    pub fn animations(&self) -> bool {
+        self.look.animations && self.cfg.look.animations
+    }
+
+    pub fn glass_rate(&self, monitor: isize) -> f64 {
+        use smooth_core::config::FrameRate;
+        let hz = self.displays.iter().find(|d| d.monitor.id == monitor).map_or(60., |d| d.refresh_hz);
+        match self.cfg.look.frame_rate {
+            FrameRate::Full => hz,
+            FrameRate::Half => hz / 2.,
+            FrameRate::Quarter => hz / 4.,
+            FrameRate::Fixed60 => hz.min(60.),
+        }
+    }
+
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            frame_time: None,
             pal: Palette::new(true, accent, cfg.look.tint),
             intro_started: None,
             preview_edge: smooth_motion::Animated::new(if cfg.bar.edge == smooth_core::config::Edge::Top { 0.0 } else { 1.0 }),
@@ -508,7 +612,7 @@ impl State {
             preview_art: Default::default(),
             cfg,
             mods: Default::default(),
-            web_error: None,
+            web_errors: vec![],
             look,
             accent,
             now,
@@ -554,6 +658,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            volume_of: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -574,7 +679,11 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            calendar_page: None,
             drafts: Default::default(),
+            setting: None,
+            editing_display: None,
+            setup_glass: false,
             field: None,
             results: vec![],
             clips: vec![],
@@ -639,6 +748,19 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
+    pub fn programs(&self, app: &str) -> Vec<String> {
+        let installed = self.app(app).map(|a| &a.target);
+        let open = self.wins.iter().filter(|w| w.aumid.eq_ignore_ascii_case(app) || self.owner.get(&w.hwnd).is_some_and(|id| id == app)).map(|w| &w.exe);
+        installed.into_iter().chain(open).filter(|p| !p.is_empty()).cloned().collect()
+    }
+    pub fn player_session(&self) -> Option<&os::audio::Session> {
+        let source = &self.track.as_ref()?.app;
+        let windows = self.wins.iter().filter_map(|w| Some((self.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+        let app = smooth_core::tasks::media_owner(source, windows).unwrap_or(source);
+        let exes: Vec<_> = self.sound.sessions.iter().map(|s| s.exe.as_str()).collect();
+        let index = smooth_core::tasks::audio_session(app, &self.programs(app), &exes)?;
+        self.sound.sessions.get(index)
+    }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
@@ -651,12 +773,52 @@ impl State {
     fn on_bar(&self, window: isize, bar: isize) -> bool {
         window == bar || bar == self.main && self.displays.iter().any(|d| d.monitor.id == window && !d.enabled)
     }
-    /// The app buttons of one screen.
-    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        if !self.own_only(monitor) {
-            return self.tasks.clone();
+    pub fn bar_on(&self, monitor: isize) -> &BarStyle {
+        let bar = &self.cfg.bar;
+        if bar.displays.is_empty() {
+            return &bar.style;
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && self.on_bar(w.monitor, monitor)))
+        let key = self.displays.iter().find(|d| d.monitor.id == monitor).map(|d| d.key.as_str());
+        bar.for_display(key)
+    }
+
+    pub fn edited_bar(&self) -> &BarStyle {
+        self.cfg.bar.for_display(self.editing_display.as_deref())
+    }
+
+    /// The app buttons of one screen.
+    pub fn tasks_on(&self, monitor: isize) -> std::borrow::Cow<'_, [Task]> {
+        use std::borrow::Cow;
+        let bar = self.bar_on(monitor);
+        let (pinned, running) = (bar.shows(BarPart::Pinned), bar.shows(BarPart::Running));
+        if !pinned && !running {
+            return Cow::Borrowed(&[]);
+        }
+        let visible = |t: &Task| t.pinned && pinned || !t.windows.is_empty() && running;
+        if !self.own_only(monitor) {
+            return if pinned && running { Cow::Borrowed(&self.tasks) } else { Cow::Owned(self.tasks.iter().filter(|t| visible(t)).cloned().collect()) };
+        }
+        let mut own = smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && self.on_bar(w.monitor, monitor)));
+        own.retain(visible);
+        Cow::Owned(own)
+    }
+
+    pub fn bar_background(&self, monitor: isize, i: Island) -> bool {
+        let bar = self.bar_on(monitor);
+        match i {
+            Island::Mod(slot) => bar.shows(BarPart::Background) && self.mods.get(slot).is_some_and(|m| !bar.bare_mods.iter().any(|id| id == m.id())),
+            _ => bar.background(i),
+        }
+    }
+
+    pub fn bar_island(&self, monitor: isize, i: Island) -> bool {
+        let bar = self.bar_on(monitor);
+        bar.visible(i, &self.cfg.bar.order)
+            && self.mods.island_enabled(i)
+            && match i {
+                Island::Mod(slot) => self.mods.get(slot).is_some_and(|m| !bar.hidden_mods.iter().any(|id| id == m.id())),
+                _ => true,
+            }
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -668,16 +830,17 @@ impl State {
             own
         }
     }
-    pub fn pill_star(&self) -> bool {
-        self.cfg.bar.music_star && self.mods.music()
+    pub fn pill_star(&self, monitor: isize) -> bool {
+        self.bar_on(monitor).music_star && self.mods.music()
     }
 
-    pub fn pill(&self) -> Pill {
+    pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        let track = self.track.as_ref().filter(|_| self.cfg.bar.shows_track() || self.pill_star());
+        let bar = self.bar_on(monitor);
+        let track = self.track.as_ref().filter(|_| bar.shows_track() || bar.music_star && self.mods.music());
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if bar.shows(BarPart::VolumePopup) && self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -686,13 +849,13 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.timer.is_some() {
+        } else if bar.shows(BarPart::Timer) && self.timer.is_some() {
             Pill::Timer
         } else if track.is_some_and(|t| t.playing) {
             Pill::Media
-        } else if let Some(i) = self.next_event() {
-            Pill::Next(i)
-        } else if !self.busy_agents().is_empty() {
+        } else if let Some((start, title)) = self.next_event().filter(|_| bar.shows(BarPart::Event)) {
+            Pill::Next(start, title.into())
+        } else if bar.shows(BarPart::Agents) && !self.busy_agents().is_empty() {
             Pill::Agents
         } else if track.is_some() {
             Pill::Media
@@ -718,9 +881,12 @@ impl State {
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
-    /// An event starting within the hour.
-    fn next_event(&self) -> Option<usize> {
-        self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
+    /// The first event starting within the hour, own ones included.
+    fn next_event(&self) -> Option<(i64, &str)> {
+        let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str()));
+        // Without a time they are kept at midnight.
+        let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
+        events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
     }
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
     pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
@@ -753,6 +919,7 @@ mod tests {
         }
         let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };
         st.tasks = vec![task("pin", &[], true), task("a", &[10, 11], false), task("b", &[12], false)];
+        assert!(matches!(st.tasks_on(1), std::borrow::Cow::Borrowed(_)));
         let shown = |st: &State, m| st.tasks_on(m).iter().map(|t| format!("{}{}", t.id, t.windows.len())).collect::<Vec<_>>().join(" ");
         let windows = |st: &State, id, m| st.windows_on(id, m).iter().map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "pin0 a2 b1".into()));
@@ -764,7 +931,7 @@ mod tests {
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
         // A disabled screen's windows remain reachable on the remaining bar.
         let monitor = os::util::Monitor { id: 1, name: "test".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1., primary: true };
-        st.displays.push(BarDisplay { monitor, key: "test".into(), enabled: false });
+        st.displays.push(BarDisplay { monitor, key: "test".into(), enabled: false, refresh_hz: 60. });
         st.main = 2;
         assert_eq!(shown(&st, 2), "pin0 a2 b1");
         assert_eq!(windows(&st, "a", 2), [10, 11]);
@@ -782,5 +949,20 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn the_pill_shows_events_of_your_own() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
+        let d = Date::new(2026, 12, 24);
+        let own = |title: &str, start| OwnEvent { title: title.into(), start };
+        st.now = d.at(14 * 60 + 30);
+        st.own = vec![own("Later", d.at(16 * 60)), own("Dentist", d.at(15 * 60))];
+        assert_eq!(st.pill(0), Pill::Next(d.at(15 * 60), "Dentist".into()));
+        st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false }];
+        assert_eq!(st.pill(0), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
+        // One without a time is kept at midnight, and does not start then.
+        st.now = d.at(23 * 60 + 30);
+        st.own = vec![own("Birthday", d.add(1).at(0))];
+        assert_eq!(st.next_event(), None);
     }
 }

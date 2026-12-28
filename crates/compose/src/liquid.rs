@@ -1,14 +1,18 @@
 //! Each monitor owns its backdrop and optional capture. All monitors share a
 //! pipeline. Pane surfaces stay in the compositor between changes.
 mod gpu;
+mod joins;
 mod live;
 #[cfg(test)]
 mod tests;
 
 use crate::{Bitmap, Gfx, Glass, Shape};
+pub use gpu::Preview;
 use gpu::Texture;
 pub(crate) use gpu::{Gpu, Pane, Scene};
+pub(crate) use joins::Pulse;
 use live::Desktop;
+use smooth_motion::Spring;
 use smooth_shapes::color::Palette;
 use smooth_shapes::{rect, Rect};
 use std::rc::Rc;
@@ -16,7 +20,7 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 
-/// Compile the two entry points once on the wallpaper worker.
+/// Compile the lens and blur shaders once on the wallpaper worker.
 pub fn prepare() {
     gpu::prepare();
 }
@@ -51,13 +55,28 @@ pub struct Liquid {
     wall: Texture,
     bitmap: Rc<Bitmap>,
     revision: u64,
+    optics: smooth_shapes::color::Optics,
     strength: f32,
     pointer: Option<(f32, f32)>,
+    light_velocity: (f32, f32),
+    light_grace: Option<Instant>,
     next_light: Instant,
+    last_light: Instant,
     request: Option<(isize, isize)>,
     desktop: Option<Desktop>,
     capture_timing: CaptureTiming,
-    next_motion: Instant,
+    frame: Duration,
+    next_motion: Option<Instant>,
+}
+
+// Keep a fixed phase when dispatch runs a little late. Drop missed frames
+// instead of queuing catch-up draws that compete with the next input event.
+fn next_frame(due: Instant, now: Instant, period: Duration) -> Instant {
+    if now.saturating_duration_since(due) > period / 2 {
+        now + period
+    } else {
+        due + period
+    }
 }
 
 impl Liquid {
@@ -80,14 +99,28 @@ impl Liquid {
             wall,
             bitmap: bitmap.clone(),
             revision: 1,
+            optics: Default::default(),
             strength: 0.65,
             pointer: None,
+            light_velocity: (0., 0.),
+            light_grace: None,
             next_light: now,
+            last_light: now,
             request: None,
             desktop: None,
             capture_timing: CaptureTiming::new(now),
-            next_motion: now,
+            frame: Duration::from_secs_f64(1. / 60.),
+            next_motion: None,
         })
+    }
+
+    pub fn frame_rate(&mut self, hz: f64) {
+        let frame = Duration::from_secs_f64(1. / hz);
+        if self.frame != frame {
+            self.frame = frame;
+            self.next_motion = None;
+            self.next_light = self.last_light + frame;
+        }
     }
 
     /// Keep the device when the theme, tint or desktop picture changes.
@@ -120,6 +153,9 @@ impl Liquid {
     }
 
     pub fn suspend(&mut self) -> bool {
+        self.pointer = None;
+        self.light_grace = None;
+        self.next_motion = None;
         self.capture_timing = CaptureTiming::new(Instant::now());
         self.drop_capture()
     }
@@ -147,13 +183,55 @@ impl Liquid {
         Ok(())
     }
 
+    /// Critically damped, local to the current hover. A new monitor, a large
+    /// jump or reduced motion must never send a reflection across the screen.
+    fn follow_light(&mut self, now: Instant, scale: f32, pointer: Option<(f32, f32)>, max_jump: f32) -> Option<Instant> {
+        if self.pointer == pointer {
+            return None;
+        }
+        let snap = |this: &mut Self| {
+            this.pointer = pointer;
+            this.light_velocity = (0., 0.);
+            this.last_light = now;
+            this.next_light = now + this.frame;
+            None
+        };
+        let (Some((x, y)), Some((tx, ty))) = (self.pointer, pointer) else { return snap(self) };
+        if (tx - x).hypot(ty - y) > max_jump * scale {
+            return snap(self);
+        }
+        if now < self.next_light {
+            return Some(self.next_light);
+        }
+        let dt = now.saturating_duration_since(self.last_light).as_secs_f32().min(0.032);
+        let spring = Spring::new(92., 1.);
+        let (x, vx) = spring.sample(x, self.light_velocity.0, tx, dt);
+        let (y, vy) = spring.sample(y, self.light_velocity.1, ty, dt);
+        if (tx - x).hypot(ty - y) < 0.25 * scale {
+            return snap(self);
+        }
+        self.pointer = Some((x, y));
+        self.light_velocity = (vx, vy);
+        self.last_light = now;
+        self.next_light = next_frame(self.next_light, now, self.frame);
+        Some(self.next_light)
+    }
+
     pub fn tick<'a>(&mut self, now: Instant, scale: f32, palette: &Palette, pointer: Option<(f32, f32)>, panes: impl Iterator<Item = &'a Glass> + Clone) -> Result<Option<Instant>> {
+        if self.optics != palette.optics {
+            if self.optics.smooth != palette.optics.smooth || self.optics.blur != palette.optics.blur {
+                self.capture_timing.next = now;
+            }
+            self.optics = palette.optics;
+            self.revision += 1;
+            self.next_motion = None;
+        }
         let mut next = None;
         if self.request.is_some() {
             if now >= self.capture_timing.next {
                 // During a collapse the current pane can be larger than its target.
-                let moving = panes.clone().any(|g| !g.settled(now));
-                let area = live::region(self.screen, scale, panes.clone().flat_map(|g| [g.target().rect, g.shape(now).rect]));
+                let moving = panes.clone().any(|g| !g.lens_settled(now));
+                let area = live::region_with_margin(self.screen, scale, panes.clone().flat_map(|g| [g.target().rect, g.lens_shape(now).rect]), self.optics);
                 if let Some(area) = area {
                     if let Err(error) = self.capture(now, area, moving) {
                         self.drop_capture();
@@ -171,43 +249,69 @@ impl Liquid {
             }
             next = Some(self.capture_timing.next);
         }
-        let source = self.desktop.as_ref().and_then(|d| d.image.as_ref()).unwrap_or(&self.wall);
-        if self.pointer != pointer {
-            if now >= self.next_light {
-                self.pointer = pointer;
-                self.next_light = now + Duration::from_millis(16);
-            } else {
-                next = Some(next.map_or(self.next_light, |t| t.min(self.next_light)));
+        let raw_pointer = pointer;
+        let pointer = raw_pointer.filter(|&xy| panes.clone().any(|g| gpu::near_rim(g.lens_shape(now).rect, scale, xy)));
+        let mut light_grace_due = None;
+        let pointer = match (raw_pointer, pointer, self.pointer) {
+            (Some(_), None, Some(current)) => {
+                let until = *self.light_grace.get_or_insert(now + Duration::from_millis(90));
+                light_grace_due = (now < until).then_some(until);
+                (now < until).then_some(current)
             }
+            (_, pointer, _) => {
+                self.light_grace = None;
+                pointer
+            }
+        };
+        if let Some(until) = light_grace_due {
+            next = Some(next.map_or(until, |t| t.min(until)));
         }
-        let scene = Scene { gpu: &self.gpu, source, scale, palette, revision: self.revision, pointer: self.pointer, strength: self.strength };
-        let mut moving = false;
-        for pane in panes {
-            let at_rest = pane.settled(now);
-            moving |= !at_rest;
-            if at_rest || now >= self.next_motion {
+        let local_jump = self.pointer.is_some_and(|xy| panes.clone().any(|g| gpu::near_rim(g.lens_shape(now).rect, scale, xy)));
+        if let Some(frame) = self.follow_light(now, scale, pointer, if local_jump { 260. } else { 94. }) {
+            next = Some(next.map_or(frame, |t| t.min(frame)));
+        }
+        let source = self.desktop.as_ref().and_then(|d| d.image.as_ref()).unwrap_or(&self.wall);
+        let scene = Scene { gpu: &self.gpu, source, scale, palette, revision: self.revision, pointer: self.pointer, strength: self.strength, joins: Default::default() };
+        let pulse = |g: &Glass| g.pulse.get().and_then(|p| p.sample(now));
+        let joining = panes.clone().any(|g| pulse(g).is_some());
+        let mut moving = joining;
+        // Only a gesture needs the neighbours. Sample their shared geometry
+        // once per frame, even when both sides of the contact are moving.
+        let due = self.next_motion.unwrap_or(now);
+        let contacts = if joining && now >= due { joins::for_panes(panes.clone(), now, scale) } else { Vec::new() };
+        for (index, pane) in panes.enumerate() {
+            let at_rest = pane.lens_settled(now);
+            let ([x, y, depth], pressing) = pane.pressure.get().sample(now);
+            moving |= !at_rest || pressing;
+            if (at_rest && !joining && !pressing) || now >= due {
+                let mut joins = contacts.get(index).copied().unwrap_or_default();
                 // The duplication API may return no frame just as a panel
                 // opens. Don't stretch old pixels over the newly exposed area.
-                let r = if at_rest { pane.target() } else { pane.shape(now) }.rect;
-                if source.rect == self.screen || live::covers(source.rect, r) {
-                    pane.refract(&scene, now, at_rest)?;
-                } else {
-                    pane.refract(&Scene { source: &self.wall, ..scene }, now, at_rest)?;
+                let r = if at_rest { pane.target() } else { pane.lens_shape(now) }.rect;
+                if depth != 0. {
+                    // Hand over to the expansion before the capsule becomes a full page.
+                    let fade = ((104. - r.h / scale) / 42.).clamp(0., 1.);
+                    if fade > 0. {
+                        joins.pressure = [r.x + x * r.w, r.y + y * r.h, depth * fade * fade * (3. - 2. * fade)];
+                    }
                 }
+                let source = if source.rect == self.screen || live::covers(source.rect, r) { source } else { &self.wall };
+                pane.refract(&Scene { source, joins, ..scene }, now, at_rest)?;
             }
         }
         if moving {
-            if now >= self.next_motion {
-                self.next_motion = now + Duration::from_millis(16);
-            }
-            next = Some(next.map_or(self.next_motion, |t| t.min(self.next_motion)));
+            let deadline = if now >= due { next_frame(due, now, self.frame) } else { due };
+            self.next_motion = Some(deadline);
+            next = Some(next.map_or(deadline, |t| t.min(deadline)));
+        } else {
+            self.next_motion = None;
         }
         Ok(next)
     }
 
     /// The same shader as a real pane, on a supplied image only.
     pub fn preview(&self, shape: Shape, scale: f32, palette: &Palette) -> Result<Rc<Bitmap>> {
-        let scene = Scene { gpu: &self.gpu, source: &self.wall, scale, palette, revision: 0, pointer: None, strength: self.strength };
+        let scene = Scene { gpu: &self.gpu, source: &self.wall, scale, palette, revision: 0, pointer: None, strength: self.strength, joins: Default::default() };
         self.gpu.preview(&scene, shape)
     }
 }

@@ -14,6 +14,7 @@ pub mod quickadd;
 pub mod release;
 pub mod removal;
 pub mod search;
+pub mod spaces;
 pub mod stash;
 pub mod store;
 pub mod tasks;
@@ -23,5 +24,7 @@ pub mod usage;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 
-/// The one place the product name lives.
-pub const APP: &str = "SLOY";
+/// The name shown to people throughout the interface.
+pub const APP: &str = "Layers";
+/// Stable identity retained for existing profiles, update assets and mod contracts.
+pub const LEGACY_APP: &str = "SLOY";

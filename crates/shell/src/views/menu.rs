@@ -92,10 +92,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update SLOY"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Layers"), Act::Open(What::Update)), None];
             }
             v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Overview))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),

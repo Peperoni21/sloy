@@ -74,9 +74,29 @@ pub struct Tween {
 }
 
 impl Tween {
+    pub fn narrow_at(self) -> Duration {
+        self.duration.mul_f32(0.84)
+    }
+
+    /// Scale by the distance left to travel in DIPs. A reversal near the
+    /// origin needs less time, but still has a visible braking phase.
+    pub fn for_distance(self, travel: f32, reference: f32) -> Self {
+        let fraction = (travel.abs() / reference.max(1.)).sqrt().min(1.12);
+        Self { duration: self.duration.mul_f32(0.32 + 0.68 * fraction), ..self }
+    }
+
+    /// Delay for labels inside a growing clip.
+    pub fn content_delay(self) -> Duration {
+        // At t = 0.84 the Bézier has traversed 93% of the distance.
+        // Use its x coordinate so a slower start doesn't expose cut digits.
+        let t = 0.84;
+        let a = 1. - t;
+        self.duration.mul_f32(3. * t * a * (a * self.x1 + t * self.x2) + t * t * t)
+    }
+
     /// Progress and velocity per second. Invert x(t) to get the same position
     /// as the compositor at the instant a new target interrupts this one.
-    fn sample(self, elapsed: Duration) -> (f32, f32) {
+    pub fn sample(self, elapsed: Duration) -> (f32, f32) {
         if elapsed >= self.duration {
             return (1.0, 0.0);
         }
@@ -110,6 +130,8 @@ pub struct Animated {
     pub spring: Spring,
     from: f32,
     velocity: f32,
+    brake: f32,
+    rebound: f32,
     target: f32,
     start: Instant,
     instant: bool,
@@ -118,7 +140,7 @@ pub struct Animated {
 
 impl Animated {
     pub fn new(value: f32) -> Self {
-        Self { spring: Spring::new(15.0, 1.0), from: value, velocity: 0.0, target: value, start: Instant::now(), instant: true, tween: None }
+        Self { spring: Spring::new(15.0, 1.0), from: value, velocity: 0.0, brake: 0., rebound: 0., target: value, start: Instant::now(), instant: true, tween: None }
     }
     pub fn target(&self) -> f32 {
         self.target
@@ -132,9 +154,23 @@ impl Animated {
             if elapsed >= tween.duration {
                 return (self.target, 0.0);
             }
-            let (progress, speed) = tween.sample(elapsed);
+            let (progress, speed) = if self.rebound > 0. {
+                let duration = tween.duration.as_secs_f32();
+                let (p, v) = liquid_spring(elapsed.as_secs_f32() / duration, self.rebound);
+                (p, v / duration)
+            } else {
+                tween.sample(elapsed)
+            };
             let change = self.target - self.from;
-            return (self.from + change * progress, change * speed);
+            let (mut value, mut v) = (self.from + change * progress, change * speed);
+            let t = elapsed.as_secs_f32();
+            if t < self.brake {
+                let u = t / self.brake;
+                let left = 1. - u;
+                value += self.velocity * t * left.powi(3);
+                v += self.velocity * left.powi(2) * (1. - 4. * u);
+            }
+            return (value, v);
         }
         let t = elapsed.as_secs_f32();
         if t > self.spring.settle(0.0005) {
@@ -165,7 +201,23 @@ impl Animated {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, tween: None, ..*self };
     }
     pub fn smooth_to(&mut self, now: Instant, target: f32, tween: Tween) {
-        *self = Self { from: self.value(now), target, start: now, instant: tween.duration.is_zero(), tween: Some(tween), ..*self };
+        *self = Self { from: self.value(now), target, start: now, instant: tween.duration.is_zero(), tween: Some(tween), brake: 0., rebound: 0., ..*self };
+    }
+    /// Match the outgoing velocity and let its contribution vanish with
+    /// zero slope and curvature. All axes brake together, within 5 pixels.
+    pub fn flow_to(&mut self, now: Instant, target: f32, tween: Tween, peak_speed: f32) {
+        let (from, velocity) = self.at(now);
+        let brake = (tween.duration.as_secs_f32() * 0.48).min(0.060).min(45. / peak_speed.max(velocity.abs()).max(1.));
+        *self = Self { from, velocity, target, brake, rebound: 0., start: now, instant: tween.duration.is_zero(), tween: Some(tween), ..*self };
+    }
+
+    /// Smooth's opening spring, fitted to the shared panel deadline. The
+    /// final segment settles exactly so the clip and its contents land together.
+    pub fn liquid_to(&mut self, now: Instant, target: f32, tween: Tween, peak_speed: f32, stretch: f32, limit: f32) {
+        self.flow_to(now, target, tween, peak_speed);
+        let distance = (self.from - target).abs();
+        let overshoot = Spring::new(9., 0.72).overshoot();
+        self.rebound = stretch.min(limit / (distance * overshoot).max(0.001));
     }
     /// Head for `target`, keeping position and velocity. Returns the starting velocity.
     pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
@@ -174,9 +226,88 @@ impl Animated {
             return 0.0;
         };
         let (x, v) = self.at(now);
-        *self = Self { spring, from: x, velocity: v, target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3, tween: None };
+        *self = Self { spring, from: x, velocity: v, brake: 0., rebound: 0., target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3, tween: None };
         v
     }
+}
+
+/// Position and derivative in units of one transition. Blend the spring's
+/// tail into the target over the last fifth, with zero velocity at both ends.
+pub fn liquid_spring(t: f32, stretch: f32) -> (f32, f32) {
+    let t = t.clamp(0., 1.);
+    let spring = Spring::new(9., 0.72);
+    let (p, v) = spring.sample(0., 0., 1., t);
+    let u = ((t - 0.8) * 5.).clamp(0., 1.);
+    let weight = 1. - u * u * (3. - 2. * u);
+    let speed = v * weight - 30. * u * (1. - u) * (p - 1.);
+    let excess = (p - 1.) * weight;
+    if excess <= 0. {
+        return (1. + excess, speed);
+    }
+    // Scale the peak while preserving the original velocity at the crossing.
+    let fraction = excess / spring.overshoot();
+    if stretch < 1. {
+        let gain = stretch / (stretch + fraction * (1. - stretch));
+        (1. + excess * gain, speed * gain * gain)
+    } else {
+        let gain = (stretch - 1.) * fraction;
+        (1. + excess * (1. + gain), speed * (1. + 2. * gain))
+    }
+}
+
+/// Elastic strain of the rim, measured separately from the page's travel.
+/// A new impulse inherits the current displacement, even on a quick reversal.
+#[derive(Clone, Copy, Debug)]
+pub struct GlassInertia {
+    start: Instant,
+    end: Instant,
+    duration: Duration,
+    from: f32,
+    amplitude: f32,
+}
+
+impl GlassInertia {
+    const END: f32 = 1.65;
+
+    pub fn begin(previous: Option<Self>, start: Instant, duration: Duration, amplitude: f32) -> Option<Self> {
+        let from = previous.map_or(0., |p| p.sample(start));
+        if duration.is_zero() || amplitude == 0. && from.abs() < 0.001 {
+            return None;
+        }
+        let end = start + duration.mul_f32(if amplitude == 0. { 0.36 } else { Self::END });
+        Some(Self { start, end, duration, from, amplitude })
+    }
+
+    pub fn moving(self, now: Instant) -> bool {
+        now < self.end
+    }
+
+    pub fn sample(self, now: Instant) -> f32 {
+        if !self.moving(now) {
+            return 0.;
+        }
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32();
+        self.from * (1. - ease(t / 0.36)) + self.amplitude * Self::strain(t)
+    }
+
+    /// Compress under acceleration, extend as the page brakes, then relax
+    /// through a single small counter-movement. Each turn has zero velocity.
+    pub fn strain(t: f32) -> f32 {
+        if t < 0.36 {
+            -0.85 * ease(t / 0.36)
+        } else if t < 0.96 {
+            -0.85 + 1.70 * ease((t - 0.36) / 0.60)
+        } else if t < 1.29 {
+            0.85 - 1.07 * ease((t - 0.96) / 0.33)
+        } else {
+            -0.22 * (1. - ease((t - 1.29) / (Self::END - 1.29)))
+        }
+    }
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -235,17 +366,17 @@ impl Motion {
     }
     /// A quick response to the click, then a long, gentle arrival.
     pub fn music_open(&self) -> Tween {
-        Tween { duration: self.time(400.0), x1: 0.18, x2: 0.24 }
+        Tween { duration: self.time(310.0), x1: 0.18, x2: 0.24 }
     }
     pub fn music_slide(&self) -> Tween {
-        Tween { duration: self.time(300.0), x1: 0.50, x2: 0.55 }
+        Tween { duration: self.time(195.0), x1: 0.50, x2: 0.55 }
     }
     /// Begin narrowing during the last few pixels of the descent.
     pub fn music_narrow_at(&self) -> Duration {
-        self.time(252.0)
+        self.music_slide().narrow_at()
     }
     pub fn music_narrow(&self) -> Tween {
-        Tween { duration: self.time(285.0), x1: 0.28, x2: 0.32 }
+        Tween { duration: self.time(195.0), x1: 0.28, x2: 0.32 }
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
@@ -259,6 +390,25 @@ impl Motion {
     }
     pub fn popover(&self) -> Duration {
         self.time(140.0)
+    }
+    /// A drop stretches out of the bar quickly and eases back into it on close.
+    pub fn unfold(&self) -> Tween {
+        Tween { duration: self.time(240.0), x1: 0.20, x2: 0.28 }
+    }
+    /// Rim travel in DIPs. A lift off the bar has less momentum than an opening.
+    pub fn glass_pull(&self, growth: f32, lift: f32) -> f32 {
+        if self.reduced || self.style == Style::Calm {
+            return 0.;
+        }
+        // Apply the gain before the limit so even a wide panel stays within
+        // 4.5 DIPs of the resting rim at peak strain (0.85).
+        ((growth * 0.015).max((lift * 0.075).min(2.4)) * 1.15).clamp(0., 5.2)
+    }
+    pub fn fold(&self) -> Tween {
+        Tween { duration: self.time(175.0), x1: 0.30, x2: 0.42 }
+    }
+    pub fn rejoin(&self) -> Tween {
+        Tween { duration: self.time(240.), x1: 0.29, x2: 0.34 }
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
@@ -307,9 +457,219 @@ impl Motion {
     }
 }
 
+/// The local indentation is independent of window geometry. Retain the
+/// incoming spring until release so a tap between two frames is still felt.
+#[derive(Clone, Copy, Default)]
+pub struct Pressure {
+    down: Option<Animated>,
+    release: Option<Animated>,
+    from: (f32, f32),
+    to: (f32, f32),
+    shift: Duration,
+}
+
+impl Pressure {
+    pub fn update(&mut self, now: Instant, point: Option<(f32, f32)>, motion: Motion) {
+        if motion.reduced {
+            *self = Self::default();
+        } else if let Some(point) = point {
+            let ([x, y, depth], _) = self.sample(now);
+            let mut down = self.current(now).unwrap_or_else(|| Animated::new(0.));
+            down.go(now, if motion.style == Style::Calm { 0.8 } else { 1. }, motion.spring(78., 1.));
+            let from = if depth.abs() < 0.001 { point } else { (x, y) };
+            *self = Self { down: Some(down), release: None, from, to: point, shift: motion.time(52.) };
+        } else if let (Some(mut held), None) = (self.down, self.release) {
+            let at = now.max(held.start + motion.time(43.));
+            held.go(at, 0., motion.spring(57., 0.64));
+            self.release = Some(held);
+        }
+    }
+
+    fn current(self, now: Instant) -> Option<Animated> {
+        self.release.filter(|a| now >= a.start).or(self.down)
+    }
+
+    /// Normalized contact point, signed deformation and whether to wake again.
+    pub fn sample(self, now: Instant) -> ([f32; 3], bool) {
+        let Some(a) = self.current(now) else { return ([0.; 3], false) };
+        let moving = !a.settled(now);
+        if !moving && a.target() == 0. {
+            return ([0.; 3], false);
+        }
+        let elapsed = now.saturating_duration_since(self.down.unwrap().start);
+        let (x, y) = if elapsed >= self.shift {
+            self.to
+        } else {
+            let t = elapsed.as_secs_f32() / self.shift.as_secs_f32();
+            let u = t * t * (3. - 2. * t);
+            (self.from.0 + u * (self.to.0 - self.from.0), self.from.1 + u * (self.to.1 - self.from.1))
+        };
+        ([x, y, a.value(now)], moving || elapsed < self.shift)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_lands_softly_then_returns_to_rest_at_any_frame_rate() {
+        let start = Instant::now();
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Motion::default() };
+            let travel = m.unfold().duration;
+            let p = GlassInertia::begin(None, start, travel, m.glass_pull(900., 0.)).unwrap();
+            assert_eq!(p.sample(start), 0.);
+            assert!(p.sample(start + travel) > 3.);
+            for hz in [30., 60., 120., 144., 240.] {
+                let mut high = 0_f32;
+                let mut low = 0_f32;
+                for frame in 0..=hz as u32 {
+                    let now = start + Duration::from_secs_f32(frame as f32 / hz);
+                    let y = p.sample(now);
+                    assert!(y.abs() < 4.5);
+                    high = high.max(y);
+                    if now >= start + travel {
+                        low = low.min(y);
+                    }
+                }
+                assert!(high > 3. && (-1.2..-0.5).contains(&low), "{speed:?} {hz}Hz {high} {low}");
+            }
+            let end = start + travel.mul_f32(1.7);
+            assert!(!p.moving(end));
+            assert_eq!(p.sample(end), 0.);
+            let cut = start + travel.mul_f32(0.9);
+            let reverse = GlassInertia::begin(Some(p), cut, m.fold().duration, 0.).unwrap();
+            assert_eq!(p.sample(cut), reverse.sample(cut));
+            assert!(!reverse.moving(cut + m.fold().duration));
+        }
+    }
+
+    #[test]
+    fn glass_respects_calm_and_disabled_animations() {
+        for m in [Motion { style: Style::Calm, ..Motion::default() }, Motion { reduced: true, ..Motion::default() }] {
+            let pull = m.glass_pull(500., 32.);
+            assert_eq!(pull, 0.);
+            assert!(GlassInertia::begin(None, Instant::now(), m.unfold().duration, pull).is_none());
+        }
+    }
+
+    #[test]
+    fn glass_pressure_survives_short_taps_reversals_and_a_long_hold() {
+        let start = Instant::now();
+        let xy = (0.25, 0.6);
+        for style in [Style::Springy, Style::Calm] {
+            let m = Motion { style, ..Motion::default() };
+            for hz in [60., 100., 120., 144., 200., 240., 400.] {
+                let mut p = Pressure::default();
+                p.update(start, Some(xy), m);
+                p.update(start + Duration::from_millis(3), None, m);
+                let (mut high, mut low, mut last) = (0_f32, 0_f32, 0_f32);
+                for i in 0..=(hz as usize / 3) {
+                    let at = start + Duration::from_secs_f64(i as f64 / hz);
+                    let ([_, _, v], _) = p.sample(at);
+                    high = high.max(v);
+                    low = low.min(v);
+                    assert!((v - last).abs() * (hz as f32) < 33.);
+                    last = v;
+                }
+                assert!(high > 0.60 && high <= 1.01, "tap peak {high} at {hz}Hz");
+                if style == Style::Calm {
+                    assert!(low >= 0.);
+                } else {
+                    assert!((-0.11..-0.02).contains(&low));
+                }
+                assert_eq!(p.sample(start + Duration::from_millis(300)), ([0.; 3], false));
+            }
+        }
+        let m = Motion::default();
+        let mut p = Pressure::default();
+        p.update(start, Some(xy), m);
+        let held = start + Duration::from_secs(2);
+        assert_eq!(p.sample(held), ([xy.0, xy.1, 1.], false));
+        p.update(held, None, m);
+        let again = held + Duration::from_millis(16);
+        let before = p.sample(again);
+        p.update(again, Some((0.8, 0.3)), m);
+        assert_eq!(p.sample(again), before);
+        assert_eq!(p.sample(again + Duration::from_secs(1)), ([0.8, 0.3, 1.], false));
+        p.update(again, Some(xy), Motion { reduced: true, ..m });
+        assert_eq!(p.sample(again), ([0.; 3], false));
+    }
+
+    #[test]
+    fn interrupted_glass_brakes_briefly_and_returns_without_a_jump() {
+        let m = Motion::default();
+        let now = Instant::now();
+        let mut a = Animated::new(40.);
+        a.smooth_to(now, 440., m.unfold());
+        for ms in [5, 25, 55, 100, 160, 220] {
+            let mut w = a;
+            let at = now + Duration::from_millis(ms);
+            let (x, v) = w.at(at);
+            let timing = m.fold().for_distance(x - 40., 400.);
+            w.flow_to(at, 40., timing, v.abs());
+            assert_eq!(w.at(at), (x, v));
+            let mut max = x;
+            let mut turns = 0;
+            let mut prev = v;
+            for step in 1..=200 {
+                let (p, speed) = w.at(at + timing.duration * step / 200);
+                max = max.max(p);
+                assert!(p >= 39.999);
+                turns += usize::from(prev * speed < 0.);
+                prev = speed;
+            }
+            assert!(max - x < 5.);
+            assert_eq!(turns, 1);
+            assert_eq!(w.at(w.end()), (40., 0.));
+        }
+        assert!(m.fold().for_distance(30., 400.).duration < m.fold().duration * 2 / 3);
+        assert!(Motion { reduced: true, ..m }.fold().for_distance(40., 400.).duration.is_zero());
+    }
+
+    #[test]
+    fn glass_moves_with_a_clear_peak_and_no_stalling_or_second_bounce() {
+        let m = Motion::default();
+        assert!(m.unfold().duration <= Duration::from_millis(260));
+        assert!(m.fold().duration < m.unfold().duration && m.fold().duration <= Duration::from_millis(185));
+        assert!(m.music_narrow_at() + m.music_narrow().duration < Duration::from_millis(380));
+        for t in [m.fold(), m.unfold(), m.music_open(), m.music_slide(), m.music_narrow(), m.rejoin()] {
+            for hz in [60., 120., 144., 240., 400.] {
+                let frames = (t.duration.as_secs_f64() * hz).round() as u32;
+                let (mut last, mut peak, mut slowing) = (0., 0_f32, false);
+                for frame in 1..=frames {
+                    let (p, v) = t.sample(t.duration * frame / frames);
+                    assert!(p > last && p <= 1. && v >= 0.);
+                    if v < peak {
+                        slowing = true;
+                    }
+                    assert!(!slowing || v <= peak);
+                    peak = peak.max(v);
+                    last = p;
+                }
+                assert!(peak * t.duration.as_secs_f32() > 1.4);
+                assert_eq!(t.sample(t.duration), (1., 0.));
+            }
+        }
+    }
+
+    #[test]
+    fn glass_reveals_labels_only_when_their_insets_fit() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Motion::default() };
+            for tween in [m.rejoin(), m.unfold()] {
+                let delay = tween.content_delay();
+                let p = tween.sample(delay).0;
+                let width = 18. + (140. - 18.) * p;
+                assert!(width >= 128., "label still clipped on both sides at {width} DIP");
+                assert!(tween.duration - delay > Duration::from_millis(45), "instant label instead of fade");
+            }
+            let reduced = Motion { reduced: true, ..m };
+            assert!(reduced.rejoin().content_delay().is_zero());
+            assert!(reduced.unfold().content_delay().is_zero());
+        }
+    }
 
     #[test]
     fn music_curves_are_continuous_across_speed_settings_and_interruptions() {
@@ -394,6 +754,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn liquid_motion_rebounds_and_keeps_velocity_on_reversal() {
+        let now = Instant::now();
+        let tween = Motion::default().unfold();
+        let mut a = Animated::new(48.);
+        a.liquid_to(now, 540., tween, 0., 1., 12.);
+        let peak = a.value(now + tween.duration / 2);
+        assert!(peak > 540. && peak <= 552.);
+        assert_eq!(a.at(now + tween.duration), (540., 0.));
+        let mid = now + tween.duration / 3;
+        let before = a.at(mid);
+        a.liquid_to(mid, 48., tween, before.1.abs(), 1., 4.);
+        assert_eq!(a.at(mid), before);
+        assert!(a.value(mid + tween.duration / 2) >= 44.);
+        assert_eq!(a.at(mid + tween.duration), (48., 0.));
+    }
+    #[test]
+    fn liquid_stretch_preserves_the_speed_as_the_panel_passes_its_target() {
+        let crossing = (std::f32::consts::PI - 0.72_f32.acos()) / (9. * (1. - 0.72_f32.powi(2)).sqrt());
+        for stretch in [0.25, 1., 2.] {
+            let (before, entering) = liquid_spring(crossing - 0.00001, stretch);
+            let (after, leaving) = liquid_spring(crossing + 0.00001, stretch);
+            assert!(before < 1. && after > 1.);
+            assert!((entering - leaving).abs() < 0.004, "{stretch}: {entering} to {leaving}");
+        }
+    }
     #[test]
     fn interrupting_does_not_jump() {
         let t0 = Instant::now();

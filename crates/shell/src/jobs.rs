@@ -33,7 +33,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Measures, os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -193,18 +193,32 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// Sample processes only once even when both CPU and memory are pinned.
+pub fn stats(link: &Link) -> Sender<(os::stats::Measures, bool)> {
+    let (tx, rx) = channel();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
-        while let Ok(mut top) = rx.recv() {
+        while let Ok(mut request) = rx.recv() {
             while let Ok(t) = rx.try_recv() {
-                top = t;
+                request = t;
             }
-            let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            let (want, top): (os::stats::Measures, bool) = request;
+            if want == os::stats::Measures::default() {
+                s = Default::default();
+                continue;
+            }
+            let now = s.sample_for(want);
+            let processes = top.then(|| {
+                let mut all = s.top(usize::MAX, false);
+                // Keep the union of both rankings. The first six stay in CPU order.
+                if all.len() > 6 {
+                    all[6..].sort_unstable_by_key(|p| std::cmp::Reverse(p.memory));
+                    all.truncate(12);
+                }
+                all
+            });
+            link.send(Msg::Stats(want, now, processes));
         }
     });
     tx

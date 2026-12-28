@@ -1,11 +1,11 @@
 //! A piece of glass: backdrop, tint, rim, shadow and content that all follow one shape.
 //!
-//! The shape is five numbers in one property set. Springs run on those numbers inside the
-//! compositor, and everything else is an expression of them, so no part can lag behind another.
+//! The clip and its contents share five properties. The compositor drives ordinary glass.
+//! For a refractive lens, the shader and the property set use the same timed sample.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use crate::liquid::{Pane, Scene};
-use smooth_motion::{Animated, Spring, Tween};
+use crate::liquid::{Pane, Pulse, Scene};
+use smooth_motion::{Animated, GlassInertia, Motion, Pressure, Spring, Tween};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -87,12 +87,49 @@ pub struct Shape {
     pub radius: f32,
 }
 
+impl Shape {
+    /// The edge at the capsule remains attached. The opposite edge travels
+    /// furthest, while the sides move slightly in the opposite direction.
+    pub fn deformed(self, amount: f32, anchor_y: f32) -> Self {
+        if amount == 0. {
+            return self;
+        }
+        let r = self.rect;
+        let along = amount.clamp(-r.h * 0.035, r.h * 0.035);
+        let across = (along * 0.46).clamp(-r.w * 0.025, r.w * 0.025);
+        let rect = rect(r.x + across / 2., r.y - anchor_y * along, r.w - across, r.h + along);
+        Self { rect, radius: (self.radius + along * 0.58).clamp(0., rect.w.min(rect.h) * 0.5) }
+    }
+
+    pub fn travel_to(self, other: Self, scale: f32) -> f32 {
+        let (a, b) = (self.rect, other.rect);
+        [a.x - b.x, a.y - b.y, a.right() - b.right(), a.bottom() - b.bottom()].into_iter().map(f32::abs).fold(0., f32::max) / scale
+    }
+
+    pub fn pull_to(self, other: Self, motion: Motion, scale: f32, optics: smooth_shapes::color::Optics) -> f32 {
+        let growth = (other.rect.h - self.rect.h) / scale;
+        let lift = if growth.abs() < 1. { (other.rect.y - self.rect.y).abs() / scale } else { 0. };
+        // Smooth already overshoots on the way in. Give the rim a smaller tail there.
+        let gain = if optics.smooth { 0.55 * optics.stretch.min(1.) } else { 1. };
+        scale * gain * motion.glass_pull(growth, lift)
+    }
+}
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
+    bare: Cell<bool>,
     lens: RefCell<Option<Pane>>,
+    displayed: Cell<Option<[f32; 5]>>,
+    optics: Cell<smooth_shapes::color::Optics>,
+    inertia: Cell<Option<GlassInertia>>,
+    motion: Cell<(Motion, f32)>,
+    id: usize,
+    pub(crate) separate: Cell<bool>,
+    extension: RefCell<Option<SpriteVisual>>,
+    pub(crate) pulse: Cell<Option<Pulse>>,
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
@@ -104,6 +141,8 @@ pub struct Glass {
     values: RefCell<[Animated; 5]>,
     visible: Cell<bool>,
     pressed: Cell<bool>,
+    pub(crate) pressure: Cell<Pressure>,
+    compression: Cell<[f32; 3]>,
     lifted: Cell<f32>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
@@ -114,6 +153,8 @@ const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
 
 impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
         let c = &gfx.compositor;
         let props = c.CreatePropertySet()?;
         for n in NAMES.iter().chain(&[h!("ax"), h!("ay")]) {
@@ -171,8 +212,17 @@ impl Glass {
             root,
             props,
             backdrop,
+            bare: Cell::new(false),
             tint,
             lens: RefCell::new(None),
+            displayed: Cell::new(None),
+            optics: Cell::default(),
+            inertia: Cell::new(None),
+            motion: Cell::new((Motion::default(), 0.)),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            separate: Cell::new(false),
+            extension: RefCell::new(None),
+            pulse: Cell::new(None),
             shadow,
             rim,
             content,
@@ -181,6 +231,8 @@ impl Glass {
             values: RefCell::new([Animated::new(0.0); 5]),
             visible: Cell::new(false),
             pressed: Cell::new(false),
+            pressure: Cell::new(Pressure::default()),
+            compression: Cell::new([0.; 3]),
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
@@ -205,7 +257,68 @@ impl Glass {
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+        self.decorate(s, p, true, true)
+    }
+
+    pub fn bare(&self) -> bool {
+        self.bare.get()
+    }
+
+    /// Two arcs travel around the live outline and settle into a fine accent rim.
+    /// The halo shares the clip's geometry, including interrupted moves.
+    pub fn pin_light(&self, accent: Color, scale: f32, time: Duration) -> Result<ShapeVisual> {
+        let c = &self.gfx.compositor;
+        let light = c.CreateShapeVisual()?;
+        light.SetSize(self.rim.Size()?)?;
+        let rim = c.CreateRoundedRectangleGeometry()?;
+        rim.StartAnimation(h!("Offset"), &self.expr(h!("Vector2(g.px - g.w * g.ax, g.py - g.h * g.ay)"))?)?;
+        rim.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+        rim.StartAnimation(h!("CornerRadius"), &self.expr(h!("Vector2(Min(g.r, g.h / 2), Min(g.r, g.h / 2))"))?)?;
+        for (width, alpha) in [(16., 0.035), (11., 0.055), (7., 0.10), (4., 0.18), (1.6, 0.95)] {
+            let arc = c.CreateSpriteShapeWithGeometry(&rim)?;
+            arc.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(accent.alpha(alpha)))?)?;
+            arc.SetStrokeThickness(width * scale)?;
+            arc.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            arc.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            light.Shapes()?.Append(&arc)?;
+        }
+        let resting = 0.52;
+        if time.is_zero() {
+            light.SetOpacity(resting)?;
+        } else {
+            let sweep = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.24, Y: 0. }, Vector2 { X: 0.35, Y: 1. })?;
+            for (name, end) in [(h!("TrimStart"), 0.), (h!("TrimEnd"), 1.)] {
+                let trace = c.CreateScalarKeyFrameAnimation()?;
+                trace.InsertKeyFrame(0., 0.5)?;
+                trace.InsertKeyFrameWithEasingFunction(1., end, &sweep)?;
+                trace.SetDuration(span(time))?;
+                rim.StartAnimation(name, &trace)?;
+            }
+            let glow = c.CreateScalarKeyFrameAnimation()?;
+            glow.InsertKeyFrame(0., 0.)?;
+            glow.InsertKeyFrame(0.16, 1.)?;
+            glow.InsertKeyFrame(0.60, 1.)?;
+            glow.InsertKeyFrameWithEasingFunction(1., resting, &ease(c)?)?;
+            glow.SetDuration(span(time.mul_f32(1.55)))?;
+            light.StartAnimation(h!("Opacity"), &glow)?;
+        }
+        self.above.Children()?.InsertAtTop(&light)?;
+        Ok(light)
+    }
+
+    /// Keep the content, magnified sprites and hit geometry independent of the material.
+    pub fn decorate(&self, s: &GlassStyle, p: &Palette, background: bool, shadow: bool) -> Result<()> {
         self.clear_lens()?;
+        self.optics.set(if background { p.optics } else { Default::default() });
+        self.bare.set(!background);
+        self.shadow.SetIsVisible(background && shadow)?;
+        self.backdrop.SetIsVisible(background)?;
+        self.tint.SetIsVisible(background)?;
+        self.rim.SetIsVisible(background)?;
+        if !background {
+            self.backdrop.SetBrush(None::<&CompositionBrush>)?;
+            return Ok(());
+        }
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
@@ -267,25 +380,96 @@ impl Glass {
     /// Keep the native brush ready until a complete first frame is available.
     /// Text, artwork, hit testing and the clip retain the original compositor tree.
     pub(crate) fn refract(&self, scene: &Scene, now: Instant, settled: bool) -> Result<()> {
+        self.optics.set(scene.optics());
         let target = self.target();
-        let shape = if settled { target } else { self.shape(now) };
+        let shape = if settled { target } else { self.lens_shape(now) };
         if shape.rect.w < 1.0 || shape.rect.h < 1.0 || self.frost.borrow().is_some() {
             return Ok(());
         }
         let mut lens = self.lens.borrow_mut();
         if let Some(pane) = lens.as_mut() {
-            return pane.paint(scene, shape, target, settled);
+            pane.paint(scene, shape, target, settled)?;
+        } else {
+            let mut pane = Pane::new(&self.gfx.compositor, scene, self.backdrop.Brush()?, shape)?;
+            pane.paint(scene, shape, target, settled)?;
+            // A wallpaper can arrive under a pointer that is already down.
+            // The liquid shader and its neighbours share screen coordinates.
+            self.lift(0., None)?;
+            self.press(false, None)?;
+            for name in NAMES {
+                self.props.StopAnimation(name)?;
+            }
+            self.backdrop.SetBrush(&pane.brush)?;
+            *lens = Some(pane);
+            self.tint.SetIsVisible(false)?;
+            self.rim.SetIsVisible(false)?;
         }
-        let mut pane = Pane::new(&self.gfx.compositor, scene, self.backdrop.Brush()?, shape)?;
-        pane.paint(scene, shape, target, settled)?;
-        self.backdrop.SetBrush(&pane.brush)?;
-        *lens = Some(pane);
-        self.tint.SetIsVisible(false)?;
-        self.rim.SetIsVisible(false)
+        self.display(self.numbers(shape))?;
+        let (touch, scale) = scene.pressure();
+        self.compress(touch, shape.rect, scale)?;
+        // Only the lens escapes the clip. A sibling behind the clipped body
+        // reuses the same brush, so neither text nor WebView2 can leak out.
+        let pad = scene.margin();
+        if pad == 0. {
+            self.detach_extension()?;
+        } else if self.extension.borrow().is_none() {
+            let extended = self.gfx.compositor.CreateSpriteVisual()?;
+            extended.SetBrush(&self.backdrop.Brush()?)?;
+            extended.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {pad}, g.py - g.h * g.ay - {pad}, 0)")))?)?;
+            extended.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(g.w + {0}, g.h + {0})", pad * 2.)))?)?;
+            self.root.Children()?.InsertAbove(&extended, &self.shadow)?;
+            self.extension.replace(Some(extended));
+            self.backdrop.SetIsVisible(false)?;
+        }
+        Ok(())
+    }
+
+    fn display(&self, numbers: [f32; 5]) -> Result<()> {
+        let previous = self.displayed.get();
+        for (i, value) in numbers.into_iter().enumerate() {
+            if previous.is_none_or(|v| v[i] != value) {
+                self.props.InsertScalar(NAMES[i], value)?;
+            }
+        }
+        self.displayed.set(Some(numbers));
+        Ok(())
+    }
+
+    pub fn refractive(&self) -> bool {
+        self.displayed.get().is_some()
+    }
+
+    /// Popovers and tips keep their own silhouette, even above a moving row.
+    pub fn separate(&self) {
+        self.separate.set(true);
+        self.pulse.set(None);
+    }
+
+    pub(crate) fn accepts(&self, other: &Self, now: Instant) -> bool {
+        !self.separate.get() && self.pulse.get().filter(|p| now < p.start + p.duration).and_then(|p| p.peer).is_none_or(|id| id == other.id)
+    }
+
+    fn detach_extension(&self) -> Result<()> {
+        if let Some(v) = self.extension.take() {
+            self.root.Children()?.Remove(&v)?;
+            self.backdrop.SetIsVisible(true)?;
+        }
+        Ok(())
     }
 
     pub fn clear_lens(&self) -> Result<()> {
+        self.inertia.set(None);
+        self.detach_extension()?;
+        self.pressure.set(Pressure::default());
+        self.compress([0.; 3], self.target().rect, 1.)?;
+        self.pulse.set(None);
         if let Some(pane) = self.lens.take() {
+            let target = self.numbers(self.target());
+            self.display(target)?;
+            self.displayed.set(None);
+            for (a, value) in self.values.borrow_mut().iter_mut().zip(target) {
+                a.set(value);
+            }
             self.backdrop.SetBrush(&pane.fallback)?;
             self.tint.SetIsVisible(true)?;
             self.rim.SetIsVisible(true)?;
@@ -365,8 +549,17 @@ impl Glass {
     /// Stop any unfinished horizontal reveal at the current width, then slide.
     pub fn slide_height(&self, to: f32, timing: Tween) -> Result<()> {
         let now = Instant::now();
+        self.inertia.set(GlassInertia::begin(self.inertia.get(), now, timing.duration, 0.));
         if !self.settled(now) {
-            self.move_to(self.shape(now), None)?;
+            if self.refractive() {
+                for (i, v) in self.values.borrow_mut().iter_mut().enumerate() {
+                    if i != 3 {
+                        v.set(v.value(now));
+                    }
+                }
+            } else {
+                self.move_to(self.shape(now), None)?;
+            }
         }
         self.tween(3, to, timing, now)
     }
@@ -374,7 +567,15 @@ impl Glass {
     /// One clock for the diagonal. When the width starts closing, let the
     /// ongoing height animation finish if it already has the right target.
     pub fn morph(&self, shape: Shape, timing: Tween) -> Result<()> {
-        let now = Instant::now();
+        self.morph_at(shape, timing, Instant::now())
+    }
+
+    pub fn morph_at(&self, shape: Shape, timing: Tween, now: Instant) -> Result<()> {
+        let (motion, scale) = self.motion.get();
+        if scale > 0. && shape != self.target() {
+            let pull = self.shape(now).pull_to(shape, motion, scale, self.optics.get());
+            self.inertia.set(GlassInertia::begin(self.inertia.get(), now, timing.duration, pull));
+        }
         for (i, to) in self.numbers(shape).into_iter().enumerate() {
             if self.values.borrow()[i].target() != to {
                 self.tween(i, to, timing, now)?;
@@ -387,6 +588,33 @@ impl Glass {
         let c = &self.gfx.compositor;
         let mut values = self.values.borrow_mut();
         if values[i].target() == to && values[i].settled(now) {
+            return Ok(());
+        }
+        let stretch = self.optics.get().stretch;
+        if self.refractive() || stretch > 0. && !timing.duration.is_zero() {
+            let peak = values.iter().map(|v| v.at(now).1.abs()).fold(0., f32::max);
+            if stretch > 0. && !timing.duration.is_zero() {
+                // A shrinking capsule must stay on the bar. Keep the overshoot
+                // small enough that the clip cannot cross its anchor or vanish.
+                let limit = if i < 2 { 10. } else { (to * 0.08).clamp(0., 12.) };
+                values[i].liquid_to(now, to, timing, peak, stretch, limit);
+                // A freshly opened floating panel may start before its first
+                // lens frame. Animate its fallback clip along the same curve.
+                if !self.refractive() {
+                    let a = c.CreateScalarKeyFrameAnimation()?;
+                    for j in 0..=24 {
+                        let t = j as f32 / 24.;
+                        a.InsertKeyFrame(t, values[i].value(now + timing.duration.mul_f32(t)))?;
+                    }
+                    a.SetDuration(span(timing.duration))?;
+                    self.props.StartAnimation(NAMES[i], &a)?;
+                }
+            } else {
+                values[i].flow_to(now, to, timing, peak);
+            }
+            if timing.duration.is_zero() {
+                self.display(std::array::from_fn(|i| values[i].value(now)))?;
+            }
             return Ok(());
         }
         if timing.duration.is_zero() {
@@ -422,6 +650,9 @@ impl Glass {
 
     /// Head for a shape. `None` jumps there.
     pub fn move_to(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
+        if spring.is_none() {
+            self.inertia.set(None);
+        }
         let now = Instant::now();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
@@ -429,11 +660,35 @@ impl Glass {
             if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
                 continue;
             }
-            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+            if self.refractive() {
+                a.go(now, target[i], spring);
+            } else {
+                drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+            }
+        }
+        if self.refractive() && spring.is_none() {
+            self.display(target)?;
         }
         Ok(())
     }
-    /// Where it is on screen right now.
+    pub fn set_motion(&self, motion: Motion, scale: f32) {
+        self.motion.set((motion, scale));
+        if motion.reduced || scale == 0. {
+            self.inertia.set(None);
+        }
+    }
+
+    pub(crate) fn lens_settled(&self, now: Instant) -> bool {
+        self.settled(now) && !self.inertia.get().is_some_and(|p| p.moving(now))
+    }
+
+    /// A little residual motion of the glass does not delay input or the page reveal.
+    pub(crate) fn lens_shape(&self, now: Instant) -> Shape {
+        let amount = self.inertia.get().map_or(0., |p| p.sample(now));
+        self.shape(now).deformed(amount, self.anchor.get().1)
+    }
+
+    /// The page's undeformed bounds.
     pub fn shape(&self, now: Instant) -> Shape {
         let v = self.values.borrow();
         let [px, py, w, h, r] = [0, 1, 2, 3, 4].map(|i| v[i].value(now));
@@ -467,8 +722,45 @@ impl Glass {
         self.fade_until.set(None);
         self.root.SetIsVisible(false)
     }
-    /// Give way a little under the finger.
+    /// Record the contact in capsule coordinates. A moving or expanding
+    /// capsule carries it along, while the contour and hit area stay pinned.
+    pub fn press_at(&self, at: Option<(f32, f32)>, motion: Motion) -> Result<()> {
+        if !self.refractive() {
+            return self.press(at.is_some() && !motion.reduced, if at.is_some() { motion.feedback() } else { motion.bounce() });
+        }
+        let now = Instant::now();
+        let point = at.map(|(x, y)| {
+            let r = self.shape(now).rect;
+            (((x - r.x) / r.w.max(1.)).clamp(0., 1.), ((y - r.y) / r.h.max(1.)).clamp(0., 1.))
+        });
+        let mut pressure = self.pressure.get();
+        pressure.update(now, point, motion);
+        self.pressure.set(pressure);
+        Ok(())
+    }
+
+    fn compress(&self, touch: [f32; 3], r: Rect, scale: f32) -> Result<()> {
+        if self.compression.get() == touch {
+            return Ok(());
+        }
+        let [x, _, amount] = touch;
+        // Keep text movement below two DIPs even on a wide music capsule.
+        let center = Vector3 { X: r.cx() + 0.42 * (x - r.cx()), Y: r.cy(), Z: 0. };
+        let width = (2.5 * scale / r.w.max(1.)).min(0.026);
+        let factor = Vector3 { X: 1. - width * amount, Y: 1. - 0.038 * amount, Z: 1. };
+        for layer in [&self.content, &self.above] {
+            layer.SetCenterPoint(center)?;
+            layer.SetScale(factor)?;
+        }
+        self.compression.set(touch);
+        Ok(())
+    }
+
+    /// Fallback for non-refractive materials.
     pub fn press(&self, down: bool, on: Option<Spring>) -> Result<()> {
+        if down && self.lens.borrow().is_some() {
+            return Ok(());
+        }
         if self.pressed.replace(down) == down {
             return Ok(());
         }
@@ -478,6 +770,9 @@ impl Glass {
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
+        if dy != 0. && self.lens.borrow().is_some() {
+            return Ok(());
+        }
         if self.lifted.replace(dy) == dy {
             return Ok(());
         }
@@ -507,6 +802,65 @@ impl Glass {
         neighbour.root.StartAnimation(h!("Opacity"), &opacity)
     }
 
+    /// An optional horizontal path directs the contact along the lip of a popover.
+    pub fn couple(&self, track: Option<(f32, f32)>, duration: Duration) {
+        let start = Instant::now();
+        let (initial, x) = self.pulse.get().and_then(|p| p.sample(start)).unwrap_or_default();
+        let track = track.map(|(from, to)| (x.unwrap_or(from), to));
+        self.pulse.set(Some(Pulse { start, duration, track, initial, peer: None }));
+    }
+
+    /// A handoff is one sideways contact. The panel above the gap never
+    /// contributes a third normal at the junction between the two corners.
+    pub fn handoff(&self, left: &Glass, right: &Glass, path: (f32, f32), duration: Duration) {
+        self.separate.set(true);
+        self.couple(Some(path), duration);
+        let start = self.pulse.get().unwrap().start;
+        let initial = left.pulse.get().filter(|p| p.peer == Some(right.id)).and_then(|p| p.sample(start)).map_or(0., |p| p.0);
+        let joint = Pulse { start, duration, initial, track: None, peer: Some(right.id) };
+        left.pulse.set(Some(joint));
+        right.pulse.set(Some(Pulse { peer: Some(left.id), ..joint }));
+    }
+
+    /// Grow the clip, keeping type and icons at their natural scale.
+    pub fn unfold(&self, from: Shape, timing: Tween) -> Result<()> {
+        let target = self.target();
+        self.move_to(from, None)?;
+        self.show()?;
+        self.morph(target, timing)?;
+        self.couple(Some((from.rect.cx(), from.rect.cx())), timing.duration.mul_f32(1.2));
+        fade(&self.root, Some(0.), 1., timing.duration / 5, Duration::ZERO)?;
+        let delay = timing.content_delay();
+        for layer in [&self.content, &self.above] {
+            fade(layer, Some(0.), 1., timing.duration - delay, delay)?;
+        }
+        Ok(())
+    }
+
+    /// Remove input immediately. Leave the lens visible until the last part
+    /// of the contraction, after its content has already dissolved.
+    pub fn fold(&self, to: Shape, timing: Tween) -> Result<()> {
+        self.morph(to, timing)?;
+        self.couple(Some((to.rect.cx(), to.rect.cx())), timing.duration);
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + timing.duration));
+        for layer in [&self.content, &self.above] {
+            fade(layer, None, 0., timing.duration / 3, Duration::ZERO)?;
+        }
+        fade(&self.root, None, 0., timing.duration / 3, timing.duration * 2 / 3)
+    }
+
+    /// Cancel a pending removal without jumping to either endpoint.
+    pub fn reverse_fold(&self, target: Shape, timing: Tween) -> Result<()> {
+        self.visible.set(true);
+        self.fade_until.set(None);
+        self.morph(target, timing)?;
+        for layer in [&self.root, &self.content, &self.above] {
+            fade(layer, None, 1., timing.duration / 3, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
     /// Fade and scale in from the point nearest its owner.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
         self.show()?;
@@ -517,6 +871,10 @@ impl Glass {
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
         zoom(&self.root, Some(0.93), 1.0, time)
     }
+    pub fn fade_in(&self, time: Duration) -> Result<()> {
+        self.show()?;
+        fade(&self.root, Some(0.), 1., time, Duration::ZERO)
+    }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();
@@ -524,7 +882,11 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        if self.refractive() {
+            Ok(())
+        } else {
+            zoom(&self.root, None, 0.96, time)
+        }
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
@@ -653,6 +1015,70 @@ pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liquid_click_keeps_the_glass_on_the_contact_line() -> Result<()> {
+        use crate::liquid::Liquid;
+        use crate::Bitmap;
+        use smooth_shapes::color::rgb;
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+        };
+        let gfx = Gfx::new()?;
+        let mut scene = Liquid::new(&gfx, &Bitmap::new(32, 24, [16, 32, 60, 255].repeat(32 * 24)), 640, 480)?;
+        let pal = Palette::new(true, rgb(0x4477ff), 0.62);
+        let pane = Glass::new(&gfx, (640., 480.))?;
+        pane.style(&GlassStyle::new(&gfx, Backdrop::Live, 1., 1.)?, &pal)?;
+        pane.move_to(Shape { rect: rect(80., 430., 110., 40.), radius: 20. }, None)?;
+        pane.show()?;
+        let motion = smooth_motion::Motion::default();
+        pane.lift(-3., motion.follow())?;
+        pane.press(true, motion.feedback())?;
+        scene.tick(Instant::now(), 1., &pal, None, [&pane].into_iter())?;
+        for dy in [-3., 3., -6.] {
+            pane.lift(dy, motion.follow())?;
+            pane.press(true, motion.feedback())?;
+            assert_eq!(pane.lifted.get(), 0., "the root moved away from its optical contour");
+            assert!(!pane.pressed.get(), "pressed scale displaces the shared rim");
+            pane.press(false, motion.bounce())?;
+        }
+        scene.frame_rate(400.);
+        let line = pane.target();
+        pane.press_at(Some((118., 449.)), motion)?;
+        let touch = Instant::now() + Duration::from_millis(48);
+        assert!(scene.tick(touch, 1., &pal, None, [&pane].into_iter())?.is_some(), "liquid press was swallowed");
+        assert!((0.95..0.99).contains(&pane.content.Scale()?.Y), "no compression under the finger");
+        assert_eq!(pane.content.Scale()?, pane.above.Scale()?);
+        assert_eq!(pane.root.Scale()?.Y, 1.);
+        assert_eq!(pane.shape(touch), line);
+        assert_eq!(&pane.compression.get()[..2], &[118., 449.]);
+        assert_eq!(scene.tick(touch + Duration::from_secs(1), 1., &pal, None, [&pane].into_iter())?, None);
+        pane.press_at(None, motion)?;
+        assert_eq!(scene.tick(touch + Duration::from_secs(2), 1., &pal, None, [&pane].into_iter())?, None);
+        assert_eq!(pane.content.Scale()?.Y, 1.);
+        pane.press_at(Some((100., 449.)), Motion { reduced: true, ..motion })?;
+        assert_eq!(scene.tick(Instant::now(), 1., &pal, None, [&pane].into_iter())?, None);
+        assert_eq!(pane.compression.get(), [0.; 3]);
+        let target = Shape { rect: rect(80., 180., 410., 290.), radius: 24. };
+        pane.morph(target, motion.unfold())?;
+        let displayed = || -> Result<f32> {
+            let mut w = 0.;
+            pane.props.TryGetScalar(h!("w"), &mut w)?;
+            Ok(w)
+        };
+        let at = Instant::now() + Duration::from_millis(60);
+        for (us, expected) in [(0, 0), (1000, 0), (2500, 2500), (5000, 5000), (400000, 400000)] {
+            scene.tick(at + Duration::from_micros(us), 1., &pal, None, [&pane].into_iter())?;
+            let width = pane.shape(at + Duration::from_micros(expected)).rect.w;
+            assert!((displayed()? - width).abs() < 0.01, "clip {} out of sync with lens {width} at {us} us", displayed()?);
+        }
+        pane.clear_lens()?;
+        pane.lift(3., motion.follow())?;
+        assert_eq!(pane.lifted.get(), 3.);
+        Ok(())
+    }
 
     #[test]
     fn glass_shadow_is_light_and_fades_without_a_dark_band() {

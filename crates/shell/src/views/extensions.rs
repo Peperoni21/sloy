@@ -41,8 +41,12 @@ pub fn draw(ui: &mut Ui, n: u16) {
     ui.text(title, row, 18., 700, c.text);
     if m.web_panel() {
         let pane = body(area);
+        if let Some(image) = &m.preview_panel {
+            ui.p.image(image, pane, WEB_RADIUS, 1.);
+            return;
+        }
         ui.p.fill(pane, WEB_RADIUS, c.card);
-        ui.center(if ui.st.web_error == Some(n) { tr("Could not connect") } else { tr("Loading…") }, pane, 14., 600, c.dim);
+        ui.center(if ui.st.web_errors.contains(&n) { tr("Could not connect") } else { tr("Loading…") }, pane, 14., 600, c.dim);
         return;
     }
     a.cut_top(7.);
@@ -51,7 +55,8 @@ pub fn draw(ui: &mut Ui, n: u16) {
     if m.package.spec.windows {
         let info = a.cut_top(30.);
         ui.p.fill(info, 10., c.card);
-        let caption = ui.st.mods.target.as_ref().map_or_else(|| tr("Select an app first"), |t| t.caption.as_str());
+        let target = if ui.pinned { ui.st.mods.pinned_targets.get(&n).map(|(_, t)| t) } else { ui.st.mods.target.as_ref() };
+        let caption = target.map_or_else(|| tr("Select an app first"), |t| t.caption.as_str());
         ui.text(caption, info.inset(11., 0.), 13., 600, c.text);
         a.cut_top(4.);
     }

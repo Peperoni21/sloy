@@ -1,4 +1,4 @@
-// SLOY chooses the target and localizes the six command labels.
+// Layers chooses the target and localizes the six command labels.
 function onEvent(e) {
     if (e.type !== "start" && e.type !== "click" && e.type !== "window-result") return;
     const failed = e.type === "window-result" && !e.data.ok;

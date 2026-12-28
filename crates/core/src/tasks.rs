@@ -49,6 +49,42 @@ pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
 }
 
+/// Match a media source or a task to one audio session. Prefer actual paths,
+/// then packaged applications. A shared file name alone must be unambiguous.
+pub fn audio_session(app: &str, programs: &[String], exes: &[&str]) -> Option<usize> {
+    let paths = programs.iter().map(String::as_str).chain([app]).filter(|p| !p.is_empty());
+    if let Some(i) = exes.iter().position(|exe| paths.clone().any(|p| exe.eq_ignore_ascii_case(p))) {
+        return Some(i);
+    }
+    if let Some((family, _)) = app.split_once('!') {
+        if let Some((name, publisher)) = family.rsplit_once('_') {
+            let prefix = format!("\\{name}_").to_lowercase();
+            let suffix = format!("__{publisher}\\").to_lowercase();
+            if let Some(i) = exes.iter().position(|exe| {
+                let path = exe.to_lowercase();
+                path.contains(&prefix) && path.contains(&suffix)
+            }) {
+                return Some(i);
+            }
+        }
+    }
+    let mut hits = exes.iter().enumerate().filter(|(_, exe)| {
+        !exe.is_empty() && paths.clone().any(|p| p.rsplit('\\').next().unwrap_or_default().eq_ignore_ascii_case(exe.rsplit('\\').next().unwrap_or_default()))
+    });
+    let first = hits.next()?;
+    hits.all(|(_, exe)| exe.eq_ignore_ascii_case(first.1)).then_some(first.0)
+}
+
+#[test]
+fn audio_session_uses_the_matching_program_only() {
+    let programs = vec![r"C:\Player\music.exe".to_string()];
+    let exes = ["", r"C:\Other\music.exe", r"C:\Player\Music.exe"];
+    assert_eq!(audio_session("Player", &programs, &exes), Some(2));
+    assert_eq!(audio_session("music.exe", &[], &exes), None);
+    assert_eq!(audio_session("silent", &[], &exes), None);
+    assert_eq!(audio_session("Test.Player_abc!App", &[], &[r"C:\WindowsApps\Test.Player_1.2_x64__abc\host.exe"]), Some(0));
+}
+
 /// Finds the installed app a window belongs to. `apps` are `(id, program behind the shortcut)`.
 pub fn match_app(aumid: &str, exe: &str, apps: &[(&str, &str)]) -> Option<usize> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);

@@ -21,7 +21,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     }
     // Keep room for the tray, Start and the app overflow control.
     let status = bar::size(st, sh, ctx, Island::Status).0;
-    let other = status + 10.0 + 2.0 * bar::SLOT + 2.0 * (layout::MARGIN + layout::GAP);
+    let other = status + 10.0 + 2.0 * bar::slot(st.bar_on(ctx.monitor)) + 2.0 * (layout::MARGIN + layout::GAP);
     let room = ctx.w - other;
     let width = if room < 460.0 { ctx.w - 2.0 * layout::MARGIN } else { room.min(864.0) };
     (width, (ctx.h - 2.0 * layout::MARGIN).min(644.0))
@@ -42,7 +42,7 @@ pub fn draw(ui: &mut Ui) {
     }
     music_mark(ui, head.cut_left(32.0));
     head.cut_left(8.0);
-    let collapse = if st.cfg.bar.edge == Edge::Top { '\u{E70E}' } else { g::DOWN };
+    let collapse = if st.bar_on(ui.ctx.monitor).edge == Edge::Top { '\u{E70E}' } else { g::DOWN };
     ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), collapse, tr("Collapse"), Act::Close);
     ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), g::HOME, tr("Home"), Act::Open(What::Home));
     if head.w > 220.0 {

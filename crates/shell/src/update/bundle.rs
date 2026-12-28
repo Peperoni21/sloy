@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 // Keep the executable last. Files belonging to other mods, including user
 // files inside a bundled mod, are outside the transaction.
 const LOADER: &str = "WebView2Loader.dll";
-const FILES: &[&str] = &["mods/focus/mod.toml", "mods/focus/main.js", "mods/yandex-music/mod.toml", "mods/yandex-music/main.js", "mods/yandex-music/wave.js", LOADER, "sloy.exe"];
+const FILES: &[&str] = &["mods/focus/mod.toml", "mods/focus/main.js", "mods/yandex-music/mod.toml", "mods/yandex-music/main.js", "mods/yandex-music/wave.js", LOADER, "layers.exe"];
 
 pub fn work(exe: &Path) -> PathBuf {
     exe.with_file_name("sloy.update")
@@ -69,7 +69,7 @@ fn unpack(next: &Path, bytes: &[u8]) -> Result<(), String> {
     let sent = child.stdin.take().unwrap().write_all(bytes);
     let status = child.wait().map_err(|e| e.to_string())?;
     if sent.is_err() || !status.success() {
-        return Err(tr("The SLOY archive is incomplete or damaged").into());
+        return Err(tr("The Layers archive is incomplete or damaged").into());
     }
     Ok(())
 }
@@ -87,7 +87,7 @@ fn check(exe: &Path, arg: &str) -> Option<String> {
 pub fn prepare(exe: &Path, work: &Path, bytes: &[u8], version: Version) -> Result<(), String> {
     let next = work.join("next");
     unpack(&next, bytes)?;
-    let candidate = next.join("sloy.exe");
+    let candidate = next.join("layers.exe");
     // Run the candidate's own checks. Its embedded Yandex Music files may
     // legitimately differ from the files embedded in the running shell.
     if check(&candidate, "--version").as_deref() != Some(&format!("{} {version}", smooth_core::APP)) || check(&candidate, "--check-mods").is_none() {
@@ -115,7 +115,7 @@ impl<'a> Swap<'a> {
 
     pub fn install(&mut self) -> io::Result<()> {
         // Check all destinations before touching the first file. In particular
-        // a junction under mods must never redirect an update outside SLOY.
+        // a junction under mods must never redirect an update outside Layers.
         for name in FILES {
             let path = self.dir.join(name);
             for parent in path.ancestors().take_while(|p| *p != self.dir) {
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn swap_and_rollback_preserve_local_files() {
         let dir = std::env::temp_dir().join(format!("sloy-swap-{}", std::process::id()));
-        let work = work(&dir.join("sloy.exe"));
+        let work = work(&dir.join("layers.exe"));
         let mut swap = Swap::new(&dir, &work);
         for &name in FILES {
             for (root, content) in [(&dir, "old"), (&swap.next, "new")] {

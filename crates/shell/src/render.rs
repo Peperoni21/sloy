@@ -1,4 +1,4 @@
-//! Draws any view into a file, without touching the screen: `sloy --render home out.png`.
+//! Draws any view into a file, without touching the screen: `layers.exe --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
@@ -27,12 +27,17 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
+mod headless;
+
 /// `what out.png [liquid] [refraction=0.65] [light] [pl|ru] [scale=1.5] [wall=picture.jpg] [cover=art.png] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
-pub fn run(args: &[String]) -> Result<()> {
+pub fn run(headless: bool, args: &[String]) -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
+        if headless {
+            return headless::run(args);
+        }
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
         use smooth_core::config::Lang;
@@ -47,7 +52,14 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        st.cfg.bar.icons_only = has("icons-only");
+        if has("no-background") {
+            st.cfg.bar.hidden_parts.push(smooth_core::config::BarPart::Background);
+        }
         if has("liquid") {
+            if has("smooth") {
+                st.cfg.look.liquid_preset = smooth_core::config::LiquidPreset::Smooth;
+            }
             if let Some(depth) = val("refraction").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
                 st.cfg.look.refraction = depth.clamp(0.0, 1.0);
             }
@@ -63,7 +75,11 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(hex) = val("accent").and_then(Color::parse) {
             st.cfg.look.accent = hex.hex();
         }
+        st.apply_optics();
         let name = args.first().map_or("bar", |s| s.as_str());
+        if matches!(name, "welcome" | "welcome0") {
+            st.cfg.general.startup_sound = false;
+        }
         if matches!(name, "settings-mods" | "welcome-music" | "welcome2") {
             st.mods = crate::mods::Registry::scan(&mut st.cfg, &crate::mods::package::directory());
             for m in &mut st.mods.items {
@@ -114,7 +130,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
-    let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
+    let page = |s: &str| views::settings::pages().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
@@ -262,6 +278,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "welcome0" | "welcome" => What::Welcome(SetupStep::Intro),
         "welcome1" | "welcome-look" => What::Welcome(SetupStep::Appearance),
+        "welcome-panel" => What::Welcome(SetupStep::Panel),
         "welcome2" | "welcome-music" => What::Welcome(SetupStep::Music),
         "welcome-windows" => What::Welcome(SetupStep::Windows),
         _ => match name.split_once('-') {
@@ -432,7 +449,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("SLOY can install updates on the next launch. Turn it on in Settings → About."),
+        item("Layers can install updates on the next launch. Turn it on in Settings → About."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -448,34 +465,75 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, lens: Option<&Bitmap>) {
+    shadow(p, st, r, radius);
+    if let Some(image) = lens {
+        p.image(image, r, radius, 1.0);
+    } else {
+        tint(p, st, r, radius);
+    }
+}
+
+fn shadow(p: &Painter, st: &State, r: Rect, radius: f32) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 3.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.010 } else { 0.005 }));
     }
-    if let Some(image) = lens {
-        p.image(image, r, radius, 1.0);
-    } else {
-        p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-        p.stroke(r, radius, 1.0, st.pal.rim);
-    }
+}
+
+fn tint(p: &Painter, st: &State, r: Rect, radius: f32) {
+    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+    p.stroke(r, radius, 1.0, st.pal.rim);
 }
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+    view_at(p, st, ctx, w, r, &FrameView::default())
+}
+
+#[derive(Default)]
+struct FrameView<'a> {
+    pointer: Option<(f32, f32)>,
+    scroll: f32,
+    thumbs: Option<&'a std::collections::HashMap<isize, Rc<Bitmap>>>,
+}
+
+fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, frame: &FrameView) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
         out = ui.out;
+        let pointer = frame.pointer.map(|(x, y)| (x - r.x, y - r.y));
+        if let Some((x, y)) = pointer {
+            if let Some(s) = out.spots.iter().rev().find(|s| s.r.contains(x, y)) {
+                if let Some(q) = s.glow {
+                    p.fill(s.r, q, st.pal.glow);
+                }
+            }
+        }
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+            let mut a = s.r;
+            if s.magnify && st.bar_on(ctx.monitor).magnify && st.animations() {
+                if let Some((x, _)) = pointer.filter(|&(x, y)| p.area().contains(x, y)) {
+                    let near = (1.0 - (x - a.cx()).abs() / crate::surface::REACH).max(0.0);
+                    let k = 1.0 + (crate::surface::GROWTH - 1.0) * near * near * (3.0 - 2.0 * near);
+                    let dy = (k - 1.0) * a.h * 0.5;
+                    let offset = if st.bar_on(ctx.monitor).edge == smooth_core::config::Edge::Top { dy } else { -dy };
+                    a = a.center(a.w * k, a.h * k).offset(0., offset);
+                }
+            }
+            draw_sprite(p, &st.pal, &s.draw, a);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
-                let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
+                let level = match st.frame_time {
+                    Some(t) if st.animations() => 0.55 + 0.4 * (t.as_secs_f32() * 8.0 + i as f32 * 1.7).sin(),
+                    _ => [0.45, 0.8, 1.0, 0.6, 0.3][i],
+                };
+                let h = r.h * level;
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
             }
         }
@@ -485,12 +543,17 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
-        for (_, r) in &out.thumbs {
-            p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        for (hwnd, r) in &out.thumbs {
+            if let Some(image) = frame.thumbs.and_then(|images| images.get(hwnd)) {
+                p.image(image, *r, 9.0, 1.0);
+            } else if frame.thumbs.is_none() {
+                p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+            }
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let scroll = frame.scroll.clamp(0.0, (h - r.h).max(0.0));
+            p.inner(rect(r.x, r.y - scroll, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -542,27 +605,34 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     };
     let parts: Vec<_> = match list.first() {
         _ if st.side_by_side => {
-            let windows = layout::appearance_windows(ctx, st.cfg.bar.edge).unwrap();
+            let windows = layout::appearance_windows(st, ctx).unwrap();
             let islands = layout::islands(st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r));
             list.iter().cloned().zip(windows).chain(islands).collect()
         }
         None => layout::islands(st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r.offset(0.0, h - ctx.h))).collect(),
         Some(x) => vec![(x.clone(), rect(40.0, 40.0, w - 80.0, h - 80.0))],
     };
+    let has_background = |w: &What| !matches!(w, What::Island(i) if !st.bar_background(ctx.monitor, *i));
     let mut lenses = Vec::new();
-    if liquid {
+    if liquid && parts.iter().any(|(what, _)| has_background(what)) {
         let wall = Bitmap::new(pw, ph, gfx.offscreen(pw, ph, scale, background)?);
         let mut engine = smooth_compose::liquid::Liquid::new(gfx, &wall, pw as i32, ph as i32)?;
         engine.strength(st.cfg.look.refraction);
         for (what, r) in &parts {
+            if !has_background(what) {
+                lenses.push(None);
+                continue;
+            }
             let shape = smooth_compose::Shape { rect: r.scale(scale), radius: views::radius(what, r.h) * scale };
-            lenses.push(engine.preview(shape, scale, &st.pal)?);
+            lenses.push(Some(engine.preview(shape, scale, &st.pal)?));
         }
     }
     let px = gfx.offscreen(pw, ph, scale, |p| {
         background(p);
         for (i, (what, r)) in parts.iter().enumerate() {
-            glass(p, st, *r, views::radius(what, r.h), lenses.get(i).map(Rc::as_ref));
+            if has_background(what) {
+                glass(p, st, *r, views::radius(what, r.h), lenses.get(i).and_then(Option::as_deref));
+            }
             view(p, st, ctx, what, *r);
         }
     })?;
@@ -571,6 +641,12 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 
 /// A made-up day, so that every view has something to show.
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+    let mut st = sample(dark, wall, accent);
+    st.wallpapers = os::wallpaper::choices(12);
+    st
+}
+
+fn sample(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
@@ -582,7 +658,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     for (id, w, h) in [(1, 2560, 1440), (2, 1920, 1080)] {
         let key = format!(r"\\.\DISPLAY{id}");
         let monitor = os::util::Monitor { id, name: key.clone(), x: if id == 1 { 0 } else { 2560 }, y: 0, w, h, primary: id == 1, scale: 1.0 };
-        st.displays.push(BarDisplay { monitor, key, enabled: true });
+        st.displays.push(BarDisplay { monitor, key, enabled: true, refresh_hz: if id == 1 { 240. } else { 400. } });
     }
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
@@ -675,6 +751,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
     let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
+        adjusted: None,
         volume: 0.62,
         muted: false,
         device: "a".into(),
@@ -763,7 +840,6 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
-    st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
 }
@@ -781,7 +857,7 @@ fn bar_settings_can_hide_and_restore_the_primary_display() -> Result<()> {
         let mut out = Out::default();
         gfx.offscreen(620, 960, 1.0, |p| {
             let mut ui = Ui::new(p, &st, ctx);
-            views::settings::body(&mut ui, Page::Bar);
+            views::settings::body(&mut ui, Page::Displays);
             out = ui.out;
         })?;
         let display = out.spots.iter().find(|s| s.label.contains("2560")).expect("primary monitor switch");
@@ -791,6 +867,232 @@ fn bar_settings_can_hide_and_restore_the_primary_display() -> Result<()> {
         assert_eq!(st.cfg.bar.screen_mask(&[r"\\.\DISPLAY1".into(), r"\\.\DISPLAY2".into()]), [!on, true]);
         st.displays[0].enabled = !on;
     }
+    Ok(())
+}
+
+#[test]
+fn settings_routes_and_search_reach_nested_controls() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = sample(true, None, None);
+    let draw = |st: &State, ctx: Ctx, page: Page, body: bool| -> Result<Out> {
+        let w = What::Settings(page);
+        let (width, height) = views::size(st, &gfx.shared, ctx, &w);
+        let mut out = Out::default();
+        gfx.offscreen(width as u32, height as u32, 1., |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            views::draw(&mut ui, &w);
+            let (area, total) = ui.out.body.unwrap();
+            assert!(area.h >= 40. && area.w > 250., "{page:?}: {area:?}");
+            for s in &ui.out.spots {
+                assert!(s.r.x >= 0. && s.r.y >= 0. && s.r.right() <= width + 0.01 && s.r.bottom() <= height + 0.01, "{} {:?}", s.label, s.r);
+            }
+            if body {
+                p.inner(rect(0., 0., area.w, total), |p| {
+                    let mut ui = Ui::new(p, st, ctx);
+                    views::body(&mut ui, &w);
+                    out = ui.out;
+                });
+            } else {
+                out = ui.out;
+            }
+        })?;
+        Ok(out)
+    };
+    for (w, h) in [(1280., 720.), (800., 540.), (620., 360.)] {
+        let ctx = Ctx { apps: 0, monitor: 1, w, h };
+        let mut queue = vec![Page::Overview];
+        let mut i = 0;
+        while i < queue.len() {
+            for s in draw(&st, ctx, queue[i], false)?.spots {
+                if let Act::Open(What::Settings(p)) = s.act {
+                    if !queue.contains(&p) {
+                        queue.push(p);
+                    }
+                }
+            }
+            i += 1;
+        }
+        assert_eq!(queue.len(), views::settings::pages().count());
+        for page in views::settings::pages() {
+            assert!(queue.contains(&page), "{page:?} unreachable");
+        }
+        let overview = draw(&st, ctx, Page::Overview, true)?;
+        assert!(overview.spots.iter().any(|s| matches!(s.act, Act::Open(What::Welcome(SetupStep::Intro)))));
+        assert!(overview.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::Displays)))));
+    }
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 720. };
+    for (q, target, label) in [("Wi-Fi", Page::Quick, "Network"), (tr("Autostart"), Page::Startup, "Start with Windows"), (tr("Bar width"), Page::Bar, "Bar width")] {
+        st.drafts.insert(Field::Settings, TextBox::new(q));
+        let out = draw(&st, ctx, Page::Overview, true)?;
+        let hit = out.spots.iter().find(|s| matches!(s.act, Act::Setting(_, _))).expect("search hit");
+        let Act::Setting(page, r) = &hit.act else { unreachable!() };
+        assert_eq!((*page, hit.label.as_str()), (target, tr(label)));
+        st.drafts.remove(&Field::Settings);
+        let body = draw(&st, ctx, target, true)?;
+        assert!(body.spots.iter().any(|s| s.label == tr(label) && (s.r.cy() - r.cy()).abs() < 1.), "incorrect search destination {label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_bar_and_quick_actions_follow_the_selected_display() -> Result<()> {
+    use smooth_core::config::{BarPart, BarSize, Edge, QuickTile};
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = sample(true, None, None);
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1920., h: 1080. };
+    let render = |st: &State, ctx: Ctx, what: What, body: bool| -> Result<Out> {
+        let mut out = Out::default();
+        let (w, h) = if body { (600., 1500.) } else { views::size(st, &gfx.shared, ctx, &what) };
+        gfx.offscreen(w as u32, h as u32, 1., |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            if body {
+                views::body(&mut ui, &what);
+            } else {
+                views::draw(&mut ui, &what);
+            }
+            out = ui.out;
+        })?;
+        Ok(out)
+    };
+    let original = st.cfg.bar.style.clone();
+    let setup = What::Welcome(SetupStep::Panel);
+    let second_key = st.displays[1].key.clone();
+    st.editing_display = Some(second_key.clone());
+    let panel = render(&st, ctx, setup, true)?;
+    let spacious = panel.spots.iter().find(|s| s.label == tr("Spacious")).unwrap();
+    let Act::Set(change) = &spacious.act else { panic!("missing panel preset") };
+    change(&mut st.cfg);
+    assert_eq!(st.bar_on(1), &original);
+    assert_eq!(st.bar_on(2).height, 52.);
+    st.editing_display = None;
+    st.cfg.bar.displays.clear();
+    let header = render(&st, ctx, What::Settings(Page::Bar), false)?;
+    let second = st.displays[1].key.clone();
+    assert!(header.spots.iter().any(|s| matches!(&s.act, Act::EditDisplay(Some(k)) if k == &second)));
+    st.editing_display = Some(second.clone());
+    let basics = render(&st, ctx, What::Settings(Page::Bar), true)?;
+    for size in [BarSize::Span, BarSize::Apps, BarSize::Height, BarSize::Icon] {
+        assert!(basics.spots.iter().any(|s| matches!(&s.act, Act::Slide(Slide::Bar(id, Some(k))) if *id == size && k == &second)));
+    }
+    let change = |st: &mut State, out: &Out, label: &str| {
+        let spot = out.spots.iter().find(|s| s.label == label).unwrap();
+        let Act::Set(change) = &spot.act else { panic!("no change for {label}") };
+        change(&mut st.cfg);
+        st.cfg.repair();
+    };
+    change(&mut st, &basics, tr("Top"));
+    change(&mut st, &basics, tr("Bar background"));
+    let controls = render(&st, ctx, What::Settings(Page::Quick), true)?;
+    change(&mut st, &controls, tr("Network"));
+    change(&mut st, &controls, tr("Volume"));
+    let actions = render(&st, ctx, What::Settings(Page::QuickActions), true)?;
+    change(&mut st, &actions, tr("Move down"));
+    change(&mut st, &actions, tr("Quiet"));
+    let style = st.cfg.bar.edit(Some(&second));
+    style.quick.width = 368.;
+    style.app_width = 140.;
+    assert_eq!(style.quick.order[0], QuickTile::Focus);
+    assert!(!style.shows(BarPart::Background));
+    assert_eq!(style.edge, Edge::Top);
+    assert_eq!(st.bar_on(1), &original);
+    // Windows can change both enumeration order and HMONITOR on reconnect.
+    st.displays.reverse();
+    st.displays[0].monitor.id = 42;
+    let other = Ctx { monitor: 42, ..ctx };
+    let quick = What::Quick(Quick::Main);
+    assert_eq!(views::size(&st, &gfx.shared, other, &quick).0, 368.);
+    assert_eq!(crate::overlay::grows_from(&st, 42, &quick), None);
+    let menu = render(&st, other, quick.clone(), false)?;
+    assert!(menu.spots.iter().any(|s| matches!(s.act, Act::CustomizeQuick)));
+    assert!(menu.spots.iter().any(|s| matches!(s.act, Act::ColorPicker)));
+    assert!(!menu.spots.iter().any(|s| matches!(s.act, Act::Wifi(_) | Act::Mute | Act::Slide(Slide::Volume)) || s.label == tr("Quiet")));
+    let first = render(&st, ctx, quick.clone(), false)?;
+    assert!(first.spots.iter().any(|s| matches!(s.act, Act::Mute)));
+    assert!(first.spots.iter().any(|s| s.label == tr("Quiet")));
+    let q = &mut st.cfg.bar.edit(Some(&second)).quick;
+    q.hidden = QuickTile::ALL.to_vec();
+    q.bluetooth = false;
+    q.brightness = false;
+    q.tray = false;
+    let menu = render(&st, other, quick, false)?;
+    assert!(menu.spots.iter().any(|s| matches!(s.act, Act::CustomizeQuick)));
+    assert!(!menu.spots.iter().any(|s| matches!(s.act, Act::MoreQuick | Act::Bluetooth(_))));
+    change(&mut st, &controls, tr("Restore defaults"));
+    let q = &st.bar_on(42).quick;
+    assert!(q.network && q.volume && q.tray);
+    assert_eq!(q.order[0], QuickTile::Focus);
+    assert_eq!(q.hidden, QuickTile::ALL);
+    let controls = render(&st, other, What::Settings(Page::Quick), true)?;
+    change(&mut st, &controls, tr("Volume"));
+    change(&mut st, &actions, tr("Restore defaults"));
+    let q = &st.bar_on(42).quick;
+    assert!(q.hidden.is_empty() && !q.volume);
+    assert_eq!(q.order, QuickTile::ALL);
+    change(&mut st, &controls, tr("Use shared settings"));
+    assert_eq!(st.bar_on(42), &original);
+    assert!(st.cfg.bar.displays.is_empty());
+    Ok(())
+}
+
+#[test]
+fn custom_bar_settings_preserve_apps_and_remove_empty_targets() -> Result<()> {
+    use smooth_core::config::BarPart;
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    let mut ctx = Ctx { apps: 0, monitor: 1, w: 1920., h: 1080. };
+    let before = st.cfg.clone();
+    assert_eq!(st.tasks_on(1), st.tasks);
+    for on in [false, true] {
+        let mut out = Out::default();
+        gfx.offscreen(620, 960, 1., |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::settings::body(&mut ui, Page::Bar);
+            out = ui.out;
+        })?;
+        let toggle = out.spots.iter().find(|s| s.label == tr("Icons only")).unwrap();
+        assert_eq!(toggle.role, Role::Toggle(on));
+        let Act::Set(change) = &toggle.act else { panic!() };
+        change(&mut st.cfg);
+        st.cfg.repair();
+        if !on {
+            let row = layout::islands(&st, &gfx.shared, &mut ctx, None);
+            assert_eq!(row.len(), 1);
+            let (i, r) = row[0];
+            assert_eq!(i, Island::Apps);
+            assert_eq!(r.w, views::bar::size(&st, &gfx.shared, ctx, i).0);
+            let mut icons = Out::default();
+            gfx.offscreen(r.w as u32, r.h as u32, 1., |p| icons = view(p, &st, ctx, &What::Island(i), p.area()))?;
+            assert_eq!(icons.spots.len(), st.tasks.len());
+            assert_eq!(icons.sprites.len(), st.tasks.len());
+            assert!(icons.spots.iter().all(|s| matches!(s.act, Act::App(_)) && s.tip.is_none() && s.glow.is_none()));
+        }
+    }
+    assert_eq!(st.cfg, before);
+    st.cfg.bar.hidden_parts = BarPart::ALL.to_vec();
+    st.cfg.bar.music_star = false;
+    st.cfg.bar.show_track = false;
+    st.code = None;
+    for i in [Island::Status, Island::Apps, Island::Pill, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Github, Island::ScreenTime] {
+        assert_eq!(views::bar::size(&st, &gfx.shared, ctx, i).0, 0., "{i:?}");
+    }
+    st.cfg.bar.hidden_parts.retain(|p| *p != BarPart::Clock);
+    let (w, h) = views::bar::size(&st, &gfx.shared, ctx, Island::Status);
+    let mut clock = Out::default();
+    gfx.offscreen(w as u32, h as u32, 1., |p| clock = view(p, &st, ctx, &What::Island(Island::Status), p.area()))?;
+    assert_eq!(clock.spots.len(), 1);
+    assert!(matches!(clock.spots[0].act, Act::Toggle(What::Home)));
     Ok(())
 }
 
@@ -818,6 +1120,126 @@ fn status_shows_keyboard_language_beside_the_clock() -> Result<()> {
 }
 
 #[test]
+fn liquid_preview_bends_the_picture_at_the_selected_edge() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    st.look.animations = false;
+    let mut pixels = vec![0_u8; 480 * 200 * 4];
+    for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        // A stripe just inside the first miniature, well clear of the sampled edge.
+        let red = if (21..29).contains(&(i % 480)) { 248 } else { 6 };
+        p.copy_from_slice(&[6, 6, red, 255]);
+    }
+    assert!(st.preview_art.set(Some(Bitmap::new(480, 200, pixels))).is_ok());
+    let ctx = Ctx { apps: 5, monitor: 1, w: 1280., h: 720. };
+    for (edge, y) in [(smooth_core::config::Edge::Top, 27), (smooth_core::config::Edge::Bottom, 173)] {
+        st.cfg.bar.edge = edge;
+        let mut sample = |strength| -> Result<i32> {
+            st.cfg.look.refraction = strength;
+            let image = gfx.offscreen(480, 200, 1., |p| {
+                let area = p.area();
+                views::appearance::desktop(&Ui::new(p, &st, ctx), area);
+            })?;
+            let i = (480 * y + 13) * 4;
+            Ok(image[i + 2] as i32 - image[i + 1] as i32)
+        };
+        let (flat, bent) = (sample(0.)?, sample(0.85)?);
+        eprintln!("preview at {edge:?}: red-green {flat} -> {bent}");
+        assert!(bent - flat > 45, "preview at {edge:?}: red-green {flat} -> {bent}");
+    }
+    Ok(())
+}
+
+#[test]
+fn liquid_controls_keep_tint_and_refraction_in_view() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    st.cfg.look.tint = 0.82;
+    st.cfg.look.refraction = 0.43;
+    let look = What::Settings(Page::Look);
+    for (width, height, scale) in [(1280., 720., 1.), (1366., 768., 1.25), (1920., 1080., 1.5), (2560., 1440., 2.), (520., 720., 1.), (440., 720., 1.)] {
+        let ctx = Ctx { apps: 4, monitor: 1, w: width / scale, h: height / scale };
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &look);
+        let mut output = Out::default();
+        let mut visible = Rect::default();
+        gfx.offscreen((w * scale) as u32, (h * scale) as u32, scale, |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::draw(&mut ui, &look);
+            let (area, total) = ui.out.body.unwrap();
+            visible = area;
+            p.inner(rect(0., 0., area.w, total), |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                views::body(&mut ui, &look);
+                output = ui.out;
+            });
+        })?;
+        let mut sliders = output.spots.iter().filter(|s| matches!(s.act, Act::Slide(Slide::Tint | Slide::Refraction)));
+        let first = sliders.next().unwrap();
+        let second = sliders.next().unwrap();
+        assert!(matches!(first.act, Act::Slide(Slide::Tint)) && matches!(second.act, Act::Slide(Slide::Refraction)));
+        assert!(sliders.next().is_none());
+        for s in [first, second] {
+            assert!(s.r.x >= 0. && s.r.right() <= visible.w && s.r.bottom() <= visible.h, "slider below preview at {width}x{height}: {:?}, viewport {:?}", s.r, visible);
+            let expected = if matches!(s.act, Act::Slide(Slide::Tint)) { 0.8 } else { 0.43 };
+            assert!(s.role == Role::Slider && (s.value - expected).abs() < 0.001 && s.r.w > 120.);
+        }
+        if width == 440. {
+            assert!(first.r.bottom() <= second.r.y, "stack controls on a narrow panel");
+        } else {
+            assert!(first.r.bottom() <= second.r.y || first.r.right() <= second.r.x);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn liquid_quick_levels_have_a_readable_fill_and_preserve_the_hit_target() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 1, monitor: 1, w: 1280., h: 720. };
+    for dark in [true, false] {
+        let st = demo(dark, None, None);
+        for slide in [Slide::Volume, Slide::Brightness(1)] {
+            for level in [0., 0.25, 0.75, 1.] {
+                let image = gfx.offscreen(260, 52, 1., |p| {
+                    let area = p.area();
+                    p.fill(area, 0., rgb(if dark { 0x393846 } else { 0xdcdbe4 }));
+                    let mut ui = Ui::new(p, &st, ctx);
+                    ui.slider(area, level, "Level", slide.clone());
+                    let s = &ui.out.spots[0];
+                    assert!(matches!(&s.act, Act::Slide(target) if target == &slide));
+                    assert!(s.r == area && s.role == Role::Slider && s.value == level);
+                })?;
+                let sample = |x: usize, y: usize| {
+                    let i = 4 * (260 * y + x);
+                    rgb(u32::from_le_bytes(image[i..i + 4].try_into().unwrap()))
+                };
+                // Away from the thumb the level should still be distinguishable
+                // at both sides of the rail, even with no colour perception.
+                if level == 0.25 || level == 0.75 {
+                    for y in [19, 26, 33] {
+                        let contrast = sample(32, y).contrast(sample(228, y));
+                        assert!(contrast >= 2., "indistinct liquid level at y={y}: {contrast}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn appearance_materials_sliders_and_quick_actions_work_at_both_scales() -> Result<()> {
     use smooth_core::config::{Glass, Theme};
     let _queue = unsafe {
@@ -828,7 +1250,7 @@ fn appearance_materials_sliders_and_quick_actions_work_at_both_scales() -> Resul
     for (width, height, scale) in [(1280.0, 720.0, 1.0), (1920.0, 1080.0, 1.5)] {
         let ctx = Ctx { apps: 5, monitor: 1, w: width, h: height };
         let mut st = demo(true, None, None);
-        let [sheet, _, quick] = layout::appearance_windows(ctx, st.cfg.bar.edge).unwrap();
+        let [sheet, _, quick] = layout::appearance_windows(&st, ctx).unwrap();
         let draw = |st: &State, w: What, r: Rect, body: bool| -> Result<Out> {
             let mut out = Out::default();
             gfx.offscreen((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32, scale, |p| {
@@ -845,10 +1267,29 @@ fn appearance_materials_sliders_and_quick_actions_work_at_both_scales() -> Resul
         let look = What::Settings(Page::Look);
         let header = draw(&st, look.clone(), sheet, false)?;
         assert!(header.spots.iter().any(|s| matches!(s.act, Act::SideBySide)));
-        assert_eq!(header.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Settings(_)))).count(), Page::ALL.len());
+        assert!(header.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::Motion)))));
         let (body, total) = header.body.unwrap();
         let content = rect(0., 0., body.w, total);
         let choices = draw(&st, look.clone(), content, true)?;
+        let motion = What::Settings(Page::Motion);
+        let animation_options = draw(&st, motion.clone(), content, true)?;
+        let animation = animation_options.spots.iter().find(|s| s.label == tr("Interface animations")).expect("missing animation switch");
+        assert_eq!(animation.role, Role::Toggle(true));
+        let Act::Set(toggle) = &animation.act else { panic!("no animation action") };
+        toggle(&mut st.cfg);
+        assert!(draw(&st, motion.clone(), content, true)?.spots.iter().any(|s| s.label == animation.label && s.role == Role::Toggle(false)));
+        toggle(&mut st.cfg);
+        let rates = |out: &Out| out.spots.iter().filter(|s| s.detail == tr("Glass frame rate")).map(|s| (s.label.clone(), s.role)).collect::<Vec<_>>();
+        let options = rates(&animation_options);
+        assert_eq!(options.len(), 4);
+        assert_eq!(options[3].1, Role::Radio(true));
+        for option in animation_options.spots.iter().filter(|s| s.detail == tr("Glass frame rate")) {
+            let Act::Set(change) = &option.act else { panic!("no refresh action") };
+            change(&mut st.cfg);
+            let selected = rates(&draw(&st, motion.clone(), content, true)?);
+            assert_eq!(selected.iter().filter(|s| s.1 == Role::Radio(true)).count(), 1);
+            assert!(selected.contains(&(option.label.clone(), Role::Radio(true))));
+        }
         let theme = choices.spots.iter().find(|s| s.label == tr("Light")).unwrap();
         let Act::Set(change) = &theme.act else { panic!("no theme action") };
         change(&mut st.cfg);
@@ -974,7 +1415,7 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
     assert_eq!(width(&st), 44.);
     assert!(star.wave.is_none() && star.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
     st.cfg.bar.music_star = false;
-    assert_eq!(st.pill(), Pill::Idle);
+    assert_eq!(st.pill(0), Pill::Idle);
     assert!(draw(&st, What::Home)?.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
     st.cfg.bar.show_track = true;
     assert!(draw(&st, pill)?.wave.is_some());
@@ -1006,7 +1447,7 @@ fn interface_size_keeps_the_same_monitor_windows() -> Result<()> {
     app.open(What::Settings(Page::General), None, None);
     for (size, icon) in [(Size::Large, 32.0), (Size::Larger, 31.0), (Size::Small, 16.0), (Size::Normal, 26.0)] {
         app.set(|cfg| cfg.general.size = size);
-        assert_eq!(before, handles(&app), "resizing SLOY recreated an overlay");
+        assert_eq!(before, handles(&app), "resizing Layers recreated an overlay");
         app.set(|cfg| cfg.bar.icon_size = icon);
         for s in &mut app.screens {
             s.refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
@@ -1101,6 +1542,114 @@ fn player_drag_crosses_apps_keeps_grip_and_saves_the_drop() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Windows composition, simulated pressure and cancellation in a fresh profile"]
+fn capsule_pressure_respects_the_click_position_and_leaves_the_row_in_place() -> Result<()> {
+    use crate::app::{App, Run};
+    use crate::overlay::{Shown, Slot};
+    use crate::win::{Button, Ev};
+    use smooth_core::config::Island::*;
+    assert!(os::util::home_override().is_some() && !os::util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.st.cfg.bar.order = vec![Memory, Cpu, Apps, Pill, Status];
+    app.st.cfg.look.refract_windows = false;
+    app.st.look.animations = true;
+    app.shown = Shown::default();
+    let wall = Bitmap::new(48, 36, [70, 50, 30, 255].repeat(48 * 36));
+    for enabled in [true, false] {
+        app.st.cfg.look.animations = enabled;
+        app.look();
+        let s = &mut app.screens[0];
+        s.restyle(&app.st, app.motion, false, Some(&wall))?;
+        s.refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+        s.tick(Instant::now(), &app.st, true, None);
+        let r = s.island(Memory).unwrap();
+        let scale = s.scale;
+        let x = ((r.x + 0.26 * r.w) * scale).round() as i32;
+        let y = (r.cy() * scale).round() as i32;
+        let input = s.input;
+        let lens = |i| app.screens[0].surface(Slot::Bar(i)).unwrap().glass.target();
+        let before = [Memory, Cpu].map(lens);
+        app.input(Ev::Press(input, Button::Left, x, y));
+        let now = Instant::now() + Duration::from_millis(52);
+        let s = &mut app.screens[0];
+        s.tick(now, &app.st, true, None);
+        let g = &s.surface(Slot::Bar(Memory)).unwrap().glass;
+        assert!(g.refractive());
+        assert_eq!(g.content.Scale()?.Y < 0.99, enabled, "no tactile response to an actual click");
+        if enabled {
+            assert!(g.content.CenterPoint()?.X < before[0].rect.cx());
+        }
+        assert_eq!(s.surface(Slot::Bar(Cpu)).unwrap().glass.content.Scale()?.Y, 1.);
+        assert_eq!([Memory, Cpu].map(|i| s.surface(Slot::Bar(i)).unwrap().glass.shape(now)), before);
+        crate::win::capture(None);
+        app.input(Ev::Lost);
+        let s = &mut app.screens[0];
+        s.tick(now + Duration::from_millis(350), &app.st, true, None);
+        assert_eq!(s.surface(Slot::Bar(Memory)).unwrap().glass.content.Scale()?.Y, 1.);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "release performance probe, off-screen Windows compositor"]
+fn bar_workload() -> Result<()> {
+    use crate::overlay::{Overlay, Shown};
+    use std::hint::black_box;
+    fn time<T>(label: &str, count: u32, mut run: impl FnMut() -> T) {
+        let mut batches = Vec::new();
+        for i in 0..22 {
+            let start = Instant::now();
+            for _ in 0..count {
+                black_box(run());
+            }
+            if i >= 2 {
+                batches.push(start.elapsed().as_nanos() / count as u128);
+            }
+        }
+        batches.sort_unstable();
+        eprintln!("bar-work {label} ns/op median={} p95={}", batches[10], batches[18]);
+    }
+
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    crate::win::register()?;
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    st.cfg.bar.order = Config::default().bar.order;
+    st.code = None;
+    let motion = smooth_motion::Motion::default();
+    let wall = Bitmap::new(64, 36, [112, 90, 60, 255].repeat(64 * 36));
+    let screen = os::util::Monitor { id: 1, name: "test".into(), x: -22000, y: -22000, w: 1920, h: 1080, primary: false, scale: 1. };
+    let mut overlay = Overlay::new(&gfx, &st, &screen)?;
+    let shown = Shown::default();
+    overlay.restyle(&st, motion, false, Some(&wall))?;
+    overlay.refresh(&st, motion, &shown, views::topic::ALL)?;
+    let now = Instant::now() + Duration::from_secs(2);
+    overlay.tick(now, &st, true, None);
+    let r = overlay.island(Island::Apps).unwrap();
+    let mut ctx = overlay.ctx;
+    time("hit", 5000, || overlay.hit(&st, black_box(r.cx()), r.cy()));
+    time("idle-tick", 2000, || overlay.tick(now, &st, true, None));
+    time("unchanged-refresh", 200, || overlay.refresh(&st, motion, &shown, 0).unwrap());
+    time("layout-8", 500, || layout::islands(&st, &gfx.shared, &mut ctx, None));
+    st.tasks.extend((0..56).map(|i| Task { id: format!("app-{i}"), windows: vec![i], pinned: false }));
+    time("layout-64", 500, || layout::islands(&st, &gfx.shared, &mut ctx, None));
+    time("wrapped-hint", 200, || gfx.shared.measure(black_box("Show only app icons. Turn off to restore your layout."), 12., 400, Some(360.)));
+    let mut sampler = os::stats::Sampler::default();
+    time("all-stats", 8, || sampler.sample());
+    time("bar-stats", 8, || sampler.sample_for(os::stats::Measures { cpu: true, memory: true, disks: true, ..Default::default() }));
+    time("cpu-ram", 64, || sampler.sample_for(os::stats::Measures { cpu: true, memory: true, ..Default::default() }));
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an interactive desktop for off-screen composition"]
 fn two_monitor_transitions() -> Result<()> {
     use crate::overlay::{Overlay, Panel, Shown, Slot};
@@ -1144,7 +1693,7 @@ fn two_monitor_transitions() -> Result<()> {
             st.cfg.bar.edge = edge;
             st.side_by_side = true;
             screen.refresh(&st, motion, &shown, views::topic::ALL)?;
-            let areas = layout::appearance_windows(screen.ctx, edge).unwrap();
+            let areas = layout::appearance_windows(&st, screen.ctx).unwrap();
             for (slot, expected) in [Slot::Sheet, Slot::Player, Slot::Pop].into_iter().zip(areas) {
                 let surface = screen.surface(slot).unwrap();
                 assert_eq!(surface.rect, expected);
@@ -1214,7 +1763,7 @@ fn two_monitor_transitions() -> Result<()> {
         let scale = screen.scale;
         let s = &mut screen.bar.iter_mut().find(|(i, _)| *i == Island::Pill).unwrap().1;
         s.stage_music(&gfx, scale, &frame)?;
-        s.slide_music(scale, motion.music_slide(), views::bar::pill_height(&st))?;
+        s.slide_music(scale, motion.music_slide(), views::bar::pill_height(&st, 0))?;
         std::thread::sleep(motion.music_narrow_at());
         shown.panel = None;
         let now = Instant::now();
@@ -1230,7 +1779,7 @@ fn two_monitor_transitions() -> Result<()> {
             if let Some(ai) = screen.island(Island::Ai) {
                 let current = screen.surface(Slot::Bar(Island::Ai)).unwrap().glass.shape(Instant::now()).rect;
                 assert!(current.right() <= at.x, "{current:?} and {at:?}");
-                if !screen.restoring_music_row {
+                if screen.restore_at().is_none() {
                     assert!(!screen.limits_rejoining());
                     assert_eq!(limits, ai);
                     eprintln!("{w} Limits returned after {:?}, panel left={}, limits right={}", now.elapsed(), at.x, current.right());
@@ -1268,7 +1817,7 @@ fn music_unfolds_diagonally_and_releases_the_mask_before_enabling_input() -> Res
         let full = rect(200., y, 864., 644.);
         let pill = rect(764., y + 598. * anchor, 300., 46.);
         let mut panel = Surface::new(&cx, &style, (1280., 800.), &What::Island(Island::Pill), pill, (0.5, anchor))?;
-        panel.update(&cx, &What::Music, full, views::topic::ALL, motion.panel())?;
+        panel.update(&cx, &What::Music, full, views::topic::ALL, motion.panel(), false)?;
         assert_eq!(panel.page.reflection.as_ref().unwrap().palette(), frame.palette);
         let now = Instant::now();
         let mut last = pill;
@@ -1331,7 +1880,7 @@ fn music_folds_vertically_before_changing_width_and_can_reopen() -> Result<()> {
         assert_eq!(lip.w, full.w * scale);
         assert!((lip.h - views::bar::PILL_H * scale).abs() <= 0.5);
         assert_eq!(lip.y + lip.h * anchor, (full.y + full.h * anchor) * scale);
-        panel.update(&cx, &What::Music, full, views::topic::ALL, motion.panel())?;
+        panel.update(&cx, &What::Music, full, views::topic::ALL, motion.panel(), false)?;
         assert_eq!(panel.glass.target().rect.h, full.h * scale);
         assert_eq!(panel.rect, full);
     }
@@ -1343,7 +1892,7 @@ fn music_expands_in_place_and_fits_between_the_other_islands() {
     use smooth_core::config::Edge;
     let sh = Gfx::fonts().unwrap();
     let mut st = demo(true, None, None);
-    assert_eq!(crate::overlay::grows_from(&st, &What::Music), Some(Island::Pill));
+    assert_eq!(crate::overlay::grows_from(&st, 0, &What::Music), Some(Island::Pill));
     st.cfg.bar.order = smooth_core::config::Bar::default().order;
     for edge in [Edge::Top, Edge::Bottom] {
         st.cfg.bar.edge = edge;
@@ -1358,4 +1907,120 @@ fn music_expands_in_place_and_fits_between_the_other_islands() {
             assert!(body.x > panel.x && body.y > panel.y + 40.0 && body.right() < panel.right() && body.bottom() < panel.bottom());
         }
     }
+}
+#[test]
+fn own_event_but_music_still_wins() {
+    let mut st = demo(true, None, None);
+    st.code = None;
+    st.events.clear();
+    st.own = vec![OwnEvent { title: "Звонок".into(), start: st.now + 900 }];
+    assert_eq!(st.pill(0), Pill::Media);
+    st.track = None;
+    assert!(matches!(st.pill(0), Pill::Next(..)), "own event missing");
+    st.own[0].start = st.day.add(1).at(0);
+    st.now = st.own[0].start - 600;
+    assert!(!matches!(st.pill(0), Pill::Next(..)), "untimed event shown at midnight");
+}
+
+#[test]
+fn clips_actions_keep_target_and_pins() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 720. };
+    let mut st = demo(true, None, None);
+    st.stash = Default::default();
+    for s in ["a", "b", "c"] {
+        st.stash.push(StashKind::Text(s.into()), st.now, None);
+    }
+    st.stash.items[0].pinned = true;
+    st.clips = st.stash.find("", Sort::All);
+    let pinned = st.clips[0];
+    for scale in [1., 1.5, 2.] {
+        for selected in 0..3 {
+            st.selected = selected;
+            let id = st.clips[selected];
+            gfx.offscreen((420. * scale) as u32, (300. * scale) as u32, scale, |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                views::clips::body(&mut ui);
+                let mut ids = vec![];
+                for s in &ui.out.spots {
+                    match s.act {
+                        Act::StashCopy(x) | Act::StashPin(x) | Act::StashDelete(x) => {
+                            ids.push(x);
+                            let hit = ui.out.spots.iter().rev().find(|q| q.r.contains(s.r.cx(), s.r.cy())).unwrap();
+                            assert!(std::ptr::eq(s, hit));
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(ids, [id; 3]);
+                assert_eq!(ui.out.spots.iter().filter(|s| matches!(s.act, Act::Paste(_))).count(), 3);
+            })?;
+        }
+    }
+    st.stash.clear();
+    assert_eq!(st.stash.find("", Sort::All), [pinned]);
+    Ok(())
+}
+
+#[test]
+fn switcher_last_row_and_minimized() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 5, monitor: 1, w: 1920., h: 1080. };
+    let mut st = demo(true, None, None);
+    st.wins.clear();
+    st.switch.clear();
+    for hwnd in 1..=5 {
+        st.wins.push(os::wins::Win { hwnd, title: "App".into(), aumid: String::new(), exe: String::new(), pid: 0, minimized: hwnd == 5, monitor: 1 });
+        st.switch.push(hwnd);
+    }
+    let (w, h) = views::switcher::size(&st, ctx);
+    gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1., |p| {
+        p.inner(rect(0., 0., w, h), |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::switcher::draw(&mut ui);
+            assert_eq!(ui.out.thumbs.len(), 5);
+            let x = ui.out.thumbs[3].1.cx() + ui.out.thumbs[4].1.cx();
+            assert!((x - w).abs() < 0.1);
+        })
+    })?;
+    Ok(())
+}
+
+#[test]
+fn no_bulk_clear_when_filtered() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 720. };
+    let mut st = demo(true, None, None);
+    st.stash = Default::default();
+    for s in ["First", "Second"] {
+        st.stash.push(StashKind::Text(s.into()), st.now, None);
+    }
+    st.stash.push(StashKind::Files(vec!["fixture.txt".into()]), st.now, None);
+    for (sort, query, pinned_only, expected) in [(Sort::All, "", false, true), (Sort::All, "First", false, false), (Sort::Texts, "", false, false), (Sort::All, "", true, false)] {
+        for entry in &mut st.stash.items {
+            entry.pinned = pinned_only;
+        }
+        st.drafts.insert(Field::Clips, TextBox::new(query));
+        st.sort = sort;
+        st.clips = st.stash.find(query, sort);
+        st.selected = 0;
+        gfx.offscreen(800, 600, 1., |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::clips::draw(&mut ui);
+            assert_eq!(ui.out.spots.iter().any(|s| matches!(s.act, Act::StashClear)), expected, "rows visible {} / {}", st.clips.len(), st.stash.items.len());
+        })?;
+    }
+    Ok(())
 }

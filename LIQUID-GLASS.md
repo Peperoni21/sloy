@@ -1,5 +1,7 @@
 # Smooth 0.5.0 · Liquid Glass
 
+> Это архивное описание Smooth 0.5.0. Для Layers используйте [инструкцию по настройке Liquid Glass](docs/LIQUID-GLASS.md).
+
 Тестовая сборка для Windows 11 x64 на основе [Smooth v0.5.0](https://github.com/fursonek/smooth/releases/tag/v0.5.0) с Яндекс Музыкой. Для плеера требуется WebView2 Runtime.
 
 ## Первый запуск

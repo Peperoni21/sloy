@@ -24,6 +24,8 @@ pub struct Gfx {
     surfaces: CompositionGraphicsDevice,
     /// One optional lens pipeline for all monitors. Release it with the last user.
     pub(crate) liquid_gpu: RefCell<std::rc::Weak<crate::liquid::Gpu>>,
+    // The setup miniature shares Direct2D's own device, including on WARP.
+    preview_gpu: RefCell<Option<Rc<crate::liquid::Gpu>>>,
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
@@ -63,6 +65,7 @@ impl Gfx {
                 d3d: RefCell::new(d3d),
                 surfaces,
                 liquid_gpu: RefCell::default(),
+                preview_gpu: RefCell::default(),
                 generation: Cell::new(1),
             }))
         }
@@ -74,6 +77,15 @@ impl Gfx {
     pub fn generation(&self) -> u64 {
         self.generation.get()
     }
+    pub(crate) fn preview_gpu(&self) -> Result<Rc<crate::liquid::Gpu>> {
+        let mut slot = self.preview_gpu.borrow_mut();
+        if let Some(gpu) = &*slot {
+            return Ok(gpu.clone());
+        }
+        let gpu = Rc::new(crate::liquid::Gpu::on_device(self.d3d.borrow().clone(), None)?);
+        *slot = Some(gpu.clone());
+        Ok(gpu)
+    }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
         unsafe {
@@ -84,6 +96,7 @@ impl Gfx {
                 let d3d = d3d_device()?;
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
                 self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
+                self.preview_gpu.take();
                 *self.d3d.borrow_mut() = d3d;
                 *self.device.borrow_mut() = device;
                 Ok(())

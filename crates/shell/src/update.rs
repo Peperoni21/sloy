@@ -1,4 +1,4 @@
-//! GitHub releases are complete SLOY distributions. A background download only
+//! GitHub releases are complete Layers distributions. A background download only
 //! writes the profile cache. Installation happens between two shell processes.
 mod bundle;
 
@@ -147,8 +147,8 @@ pub fn on_start(trial: bool, setup: bool) -> bool {
 }
 
 fn prepare(exe: &Path, bytes: &[u8], version: Version) -> Result<(), String> {
-    if exe.file_name().is_none_or(|name| !name.eq_ignore_ascii_case("sloy.exe")) {
-        return Err(tr("The update requires sloy.exe").into());
+    if exe.file_name().is_none_or(|name| !name.eq_ignore_ascii_case("layers.exe")) {
+        return Err(tr("The update requires layers.exe").into());
     }
     let work = bundle::work(exe);
     bundle::clean(&work);
@@ -208,7 +208,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     let Ok(me) = std::env::current_exe() else { return };
     let Some(work) = me.parent() else { return };
     let Some(dir) = work.parent() else { return };
-    let exe = dir.join("sloy.exe");
+    let exe = dir.join("layers.exe");
     let Some(version) = Version::parse(version) else { return };
     if me != bundle::work(&exe).join("helper.exe") || pid == 0 || version <= Version::own() || !args.iter().all(|arg| matches!(arg.as_str(), "--try" | "--setup")) {
         return;

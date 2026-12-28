@@ -1,7 +1,8 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
-use smooth_shapes::color::Color;
+use crate::liquid::Preview;
+use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -111,8 +112,53 @@ pub struct Shared {
     widths: RefCell<Widths>,
 }
 
-/// The size of a line of text, by its text, size and weight.
-type Widths = HashMap<(String, u32, u16), (f32, f32)>;
+/// Group by style so a hit borrows the caller's text, including wrapped hints.
+type MeasureStyle = (u32, u16, Option<u32>);
+#[derive(Default)]
+struct Widths {
+    by_style: HashMap<MeasureStyle, HashMap<String, (f32, f32)>>,
+    count: usize,
+}
+
+impl Widths {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn clear(&mut self) {
+        self.by_style.clear();
+        self.count = 0;
+    }
+
+    fn insert(&mut self, style: MeasureStyle, text: &str, metrics: (f32, f32)) {
+        // Do not retain large clipboard entries or unbounded streams of changing labels.
+        if text.len() > 512 {
+            return;
+        }
+        if self.len() >= 2000 {
+            self.clear();
+        }
+        self.by_style.entry(style).or_default().insert(text.into(), metrics);
+        self.count += 1;
+    }
+}
+
+#[test]
+fn perf_wrapped_metrics_reuse_exact_width_and_respect_font_changes() -> Result<()> {
+    let fonts = Gfx::fonts()?;
+    let text = "Показать только значки приложений на панели задач";
+    let short = fonts.measure(text, 13., 400, Some(110.));
+    for _ in 0..10 {
+        assert_eq!(fonts.measure(text, 13., 400, Some(110.)), short);
+    }
+    assert_eq!(fonts.widths.borrow().len(), 1);
+    assert!(fonts.measure(text, 13., 400, Some(530.)).1 < short.1);
+    assert!(fonts.measure(text, 13., 400, None).0 > short.0);
+    assert_eq!(fonts.widths.borrow().len(), 3);
+    fonts.set_family("Segoe UI");
+    assert_eq!(fonts.widths.borrow().len(), 0);
+    Ok(())
+}
 
 #[test]
 fn default_ui_uses_bold_onest_and_respects_custom_fonts() -> Result<()> {
@@ -220,20 +266,14 @@ impl Shared {
     }
     /// Width and height of one line, or of a wrapped paragraph.
     pub fn measure(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> (f32, f32) {
-        let key = (text.to_string(), (size * 100.0) as u32, weight);
-        if let Some(m) = self.widths.borrow().get(&key).filter(|_| wrap.is_none()) {
+        let key = (size.to_bits(), weight, wrap.map(f32::to_bits));
+        if let Some(m) = self.widths.borrow().by_style.get(&key).and_then(|values| values.get(text)) {
             return *m;
         }
         let mut m = DWRITE_TEXT_METRICS::default();
         let Ok(()) = self.layout(text, size, weight, wrap).and_then(|l| unsafe { l.GetMetrics(&mut m) }) else { return (0.0, 0.0) };
         let out = (m.widthIncludingTrailingWhitespace, m.height);
-        if wrap.is_none() {
-            let mut w = self.widths.borrow_mut();
-            if w.len() > 2000 {
-                w.clear();
-            }
-            w.insert(key, out);
-        }
+        self.widths.borrow_mut().insert(key, text, out);
         out
     }
     /// Which character is at `x`.
@@ -536,13 +576,50 @@ impl<'a> Painter<'a> {
         let k = (a.w / b.w as f32).max(a.h / b.h as f32);
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
         let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let _ = self.bitmap_fill(&img, a, radius, opacity, m);
+    }
+
+    fn bitmap_fill(&self, image: &ID2D1Bitmap1, a: Rect, radius: f32, opacity: f32, transform: Matrix3x2) -> Result<()> {
         unsafe {
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
-            let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };
-            if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&bp)) {
-                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
-            }
+            let bp = D2D1_BRUSH_PROPERTIES { opacity, transform };
+            let br = self.dc.CreateBitmapBrush(image, Some(&props), Some(&bp))?;
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
+            Ok(())
         }
+    }
+
+    /// Render just the strip behind the example taskbar, in the view's coordinates.
+    /// Both Direct2D and the shader use the same texture without a CPU round trip.
+    pub fn liquid_preview(&self, area: Rect, draw: impl FnOnce(&Painter)) -> Result<Preview> {
+        let scale = self.scale;
+        Preview::new(self.gfx.preview_gpu()?, area, scale, |surface| unsafe {
+            let dc = self.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.,
+                dpiY: 96.,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                ..Default::default()
+            };
+            let target = dc.CreateBitmapFromDxgiSurface(surface, Some(&props))?;
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+            dc.Clear(None);
+            let base = Matrix3x2 { M11: scale, M12: 0., M21: 0., M22: scale, M31: -area.x * scale, M32: -area.y * scale };
+            let mut view = Painter::new(&dc, self.gfx, base, scale, self.size);
+            view.seen = area;
+            draw(&view);
+            dc.EndDraw(None, None)
+        })
+    }
+
+    pub fn preview_lens(&self, preview: &Preview, area: Rect, radius: f32, palette: &Palette, strength: f32) -> Result<()> {
+        let surface = preview.lens(area, radius, palette, strength)?;
+        let bitmap = unsafe { self.dc.CreateBitmapFromDxgiSurface(&surface, None)? };
+        let size = unsafe { bitmap.GetPixelSize() };
+        let m = Matrix3x2 { M11: area.w / size.width as f32, M12: 0., M21: 0., M22: area.h / size.height as f32, M31: area.x, M32: area.y };
+        self.bitmap_fill(&bitmap, area, radius, 1., m)
     }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
@@ -563,6 +640,26 @@ impl<'a> Painter<'a> {
         draw(&mut p);
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }
+    }
+    /// Fade a complete view as a unit, including its overlapping elements.
+    pub fn opacity(&mut self, opacity: f32, mask: Option<(Rect, f32)>, draw: impl FnOnce(&mut Painter) -> Result<()>) -> Result<()> {
+        if opacity >= 1.0 && mask.is_none() {
+            return draw(self);
+        }
+        let mut params = D2D1_LAYER_PARAMETERS1 { contentBounds: r(self.seen), opacity, ..Default::default() };
+        if let Some((area, radius)) = mask {
+            let shape = D2D1_ROUNDED_RECT { rect: r(area), radiusX: radius, radiusY: radius };
+            let geometry = unsafe { self.gfx.factory.CreateRoundedRectangleGeometry(&shape)? };
+            params.geometricMask = std::mem::ManuallyDrop::new(Some(geometry.cast()?));
+            params.maskTransform = Matrix3x2 { M11: 1., M22: 1., ..Default::default() };
+        }
+        unsafe { self.dc.PushLayer(&params, None) };
+        let result = draw(self);
+        unsafe {
+            self.dc.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+        }
+        result
     }
     pub fn clip(&mut self, a: Rect) {
         unsafe { self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }

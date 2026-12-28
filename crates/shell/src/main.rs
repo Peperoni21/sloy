@@ -4,6 +4,7 @@ mod app;
 mod brand;
 mod clips;
 mod drop;
+mod frame_clock;
 mod guard;
 mod icons;
 mod input;
@@ -30,12 +31,14 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "sloy [option]
+const HELP: &str = "Layers · layers.exe [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --setup       open the setup wizard
   --quit        end the running copy
   --restore     bring the Windows taskbar back
+  --headless [scene.json|-] [directory]  render a virtual desktop to PNG frames without windows
+  --render view out.png  render one view
   --check-mods [folder]  validate mod packages without running their code
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
@@ -51,7 +54,7 @@ fn main() {
     if first == "--mod-host" {
         return mods::js::run();
     }
-    if matches!(first, "--render" | "--check-mods" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--headless" | "--render" | "--check-mods" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -79,11 +82,13 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_language(util::system_look().language);
+    if first != "--headless" {
+        smooth_core::i18n::set_language(util::system_look().language);
+    }
     match first {
         "" | "--try" | "--setup" => run(first == "--try" || args.iter().any(|arg| arg == "--try"), args.iter().any(|arg| arg == "--setup")),
-        "--render" => {
-            if let Err(e) = render::run(&args[1..]) {
+        "--render" | "--headless" => {
+            if let Err(e) = render::run(first == "--headless", &args[1..]) {
                 eprintln!("{e}");
                 std::process::exit(1);
             }

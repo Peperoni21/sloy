@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/sloy-demo.gif" width="100%" alt="SLOY 1.0 taskbar tour. Preview windows, search from Start, set a timer, control music, browse clipboard history, adjust volume and translate with DeepL.">
+  <img src="docs/images/layers-demo.gif" width="100%" alt="Layers 1.1 with Liquid Glass, the Appearance settings, mini player and Quick Settings.">
 </p>
 
 <p align="center">
@@ -12,20 +12,20 @@
   <a href="docs/MODS.en.md"><img src="docs/images/api-en.png" alt="Build a mod" height="46"></a>
 </p>
 
-# SLOY 1.0
+# Layers 1.2
 
-**SLOY replaces the Windows 11 taskbar.** Hover over an app to see its windows, click the album cover to control playback, or drag a screenshot from the bar into a chat. Arrange the controls on each display and add your own with JavaScript mods.
+**Layers replaces the Windows 11 taskbar.** Hover over an app to see its windows, click the album cover to control playback, or drag a screenshot from the bar into a chat. Arrange the controls on each display and add your own with JavaScript mods.
 
 [Quick start](#quick-start) · [Taskbar tour](#taskbar-tour) · [Mods](#mods) · [Build from source](#build-from-source) · [Release notes](docs/RELEASE-1.0.md)
 
 ## Quick start
 
-1. Download the [Windows 11 x64 ZIP](https://github.com/Peperoni21/sloy/releases/latest) and extract the whole archive. Keep `mods` next to `sloy.exe`.
-2. Run `sloy.exe` and follow the setup wizard. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
-3. Open **Settings → Bar** to choose your displays and screen edge. Drag the groups of controls into place. Under **Appearance**, pick a theme, material and accent colour.
+1. Download the [Windows 11 x64 ZIP](https://github.com/Peperoni21/sloy/releases/latest) and extract the whole archive. Keep `mods` next to `layers.exe`.
+2. Run `layers.exe` and follow the setup wizard. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
+3. Open **Settings → Overview** for common controls. In **Bar**, choose the screen edge in **Dimensions** and the active monitors in **Displays**. Drag the groups of controls into place. Under **Appearance**, pick a theme, material and accent colour.
 
 > [!TIP]
-> Want to try SLOY alongside the Windows taskbar first? Open PowerShell in the extracted folder and run `.\sloy.exe --try`. Windows keeps its shortcuts in this mode. To bring back a hidden Windows taskbar, run `.\sloy.exe --restore`.
+> Want to try Layers alongside the Windows taskbar first? Open PowerShell in the extracted folder and run `.\layers.exe --try`. Windows keeps its shortcuts in this mode. To bring back a hidden Windows taskbar, run `.\layers.exe --restore`.
 
 ## Taskbar tour
 
@@ -38,7 +38,7 @@
 | <kbd>Win</kbd> + <kbd>A</kbd> | Connect devices, adjust brightness and per-app volume, switch audio output or manage tray icons. |
 | Click a widget | Check the forecast, CPU, memory, disks, network, screen time, GitHub activity or AI usage limits. |
 
-![SLOY on Windows 11 with the Appearance settings, mini player and Quick Settings open side by side](docs/images/sloy-desktop.jpg)
+![Layers on Windows 11 with the Appearance settings, mini player and Quick Settings open side by side](docs/images/layers-desktop.jpg)
 
 [All shortcuts and settings →](docs/USER-GUIDE.md)
 
@@ -67,7 +67,7 @@ Copy the entire [Window Tools](examples/mods/window-tools) folder into the direc
 
 ### Build a mod
 
-Start with `mod.toml` for placement and settings and `main.js` for events. SLOY can draw native controls, host local HTML, open an HTTPS page or run an action on click. You can add a package without rebuilding the shell.
+Start with `mod.toml` for placement and settings and `main.js` for events. Layers can draw native controls, host local HTML, open an HTTPS page or run an action on click. You can add a package without rebuilding the shell.
 
 [Build a counter in two files](docs/MODS.en.md) · [HTML example](examples/mods/counter) · [Web example](examples/mods/web-example) · [API types](docs/smooth-mod.d.ts)
 
@@ -79,10 +79,10 @@ Use Windows 11 x64, Rust 1.90 or later, a Windows linker and resource compiler, 
 cargo test --locked --workspace
 cargo build --locked --release --workspace
 ./packaging/Stage-Mods.ps1 -Profile release
-./target/release/sloy.exe --check-mods | Out-Host
+./target/release/layers.exe --check-mods | Out-Host
 ```
 
-The staged app is in `target/release`. To create a ZIP with the app, mods, documentation and sources, run `./packaging/Build-Mods.ps1 -Name SLOY-Local`. The repository includes the DeepL helper. When building from `source.zip`, copy the matching helper from the Windows archive into `mods/deepl/bin`. For a fresh build, run `./tools/deepl/build.ps1 -Sdk <path to the WebView2 SDK>`.
+The staged app is in `target/release`. To create a ZIP with the app, mods, documentation and sources, run `./packaging/Build-Mods.ps1 -Name Layers-Local`. The repository includes the DeepL helper. When building from `source.zip`, copy the matching helper from the Windows archive into `mods/deepl/bin`. For a fresh build, run `./tools/deepl/build.ps1 -Sdk <path to the WebView2 SDK>`.
 
 ---
 

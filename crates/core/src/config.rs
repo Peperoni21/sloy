@@ -50,10 +50,13 @@ choice!(
     DiskShows { Free, Activity }
 );
 choice!(Glass { Live, Wallpaper, Solid, Liquid });
+choice!(LiquidPreset { Layers, Smooth });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(FrameRate { Full, Half, Quarter, Fixed60 });
 choice!(Clock { Auto, H24, H12 });
+choice!(DateStyle { Weekday, DayMonth, MonthDay });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Pl, Ru });
 choice!(Size { Normal, Small, Large, Larger });
@@ -112,7 +115,7 @@ pub enum Island {
 impl Island {
     pub const ALL: &'static [Island] =
         &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
-    /// The pill and the apps are the bar itself; the rest can be switched off.
+    /// Keep these anchors ahead of optional widgets when space runs out.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -131,6 +134,8 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spaces: Vec<crate::spaces::Space>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mods: std::collections::BTreeMap<String, crate::mods::Preference>,
 }
@@ -148,6 +153,8 @@ pub struct General {
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
     pub clock: Clock,
+    pub date_style: DateStyle,
+    pub space_keys: bool,
     pub week_starts_monday: bool,
     /// Kept for older Smooth builds sharing this profile.
     pub welcomed: bool,
@@ -168,21 +175,137 @@ pub struct Look {
     pub refract_windows: bool,
     /// Depth of the lens from 0 (flat) to 1 (strong).
     pub refraction: f32,
+    pub liquid_preset: LiquidPreset,
+    pub blur: f32,
+    pub fringe: f32,
+    pub stretch: f32,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
+    pub animations: bool,
+    pub frame_rate: FrameRate,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
 }
 
+choice!(BarPart {
+    Background,
+    Shadow,
+    Start,
+    Pinned,
+    Running,
+    Divider,
+    Indicators,
+    Previews,
+    Weather,
+    Temperature,
+    Microphone,
+    Camera,
+    Network,
+    Volume,
+    Battery,
+    Charge,
+    Language,
+    Date,
+    Clock,
+    Greeting,
+    Timer,
+    Event,
+    Agents,
+    VolumePopup,
+    ModLabels,
+    CpuIcon,
+    CpuValue,
+    CpuChart,
+    MemoryGauge,
+    MemoryPercent,
+    MemoryAmount,
+    DiskGauge,
+    DiskValue,
+    Download,
+    Upload,
+    GithubIcon,
+    GithubCount,
+    GithubChart,
+    RecentApps,
+    ScreenTotal
+});
+
+choice!(QuickTile { Quiet, Focus, Snip, Theme, Picker, Night, Cast, Access });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickLayout {
+    pub width: f32,
+    pub network: bool,
+    pub bluetooth: bool,
+    pub brightness: bool,
+    pub volume: bool,
+    pub tray: bool,
+    pub order: Vec<QuickTile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<QuickTile>,
+}
+
+impl Default for QuickLayout {
+    fn default() -> Self {
+        Self { width: 424., network: true, bluetooth: true, brightness: true, volume: true, tray: true, order: QuickTile::ALL.to_vec(), hidden: vec![] }
+    }
+}
+
+impl QuickLayout {
+    pub fn tiles(&self) -> impl Iterator<Item = QuickTile> + '_ {
+        self.order.iter().copied().filter(|t| !self.hidden.contains(t))
+    }
+}
+
+/// Visual choices can be shared or copied for a particular display. App pins,
+/// the divider and mod positions remain a single ordered list in Bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarStyle {
+    pub edge: Edge,
+    /// Fraction of the screen and width of app buttons, in percent.
+    pub span: f32,
+    pub app_width: f32,
+    pub height: f32,
+    pub icon_size: f32,
+    pub magnify: bool,
+    pub labels: bool,
+    pub quick: QuickLayout,
+    /// A reversible override. Keep the saved order and individual choices intact.
+    pub icons_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "supported_bar_order")]
+    pub hidden_islands: Vec<Island>,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "supported_bar_order")]
+    pub bare_islands: Vec<Island>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_parts: Vec<BarPart>,
+    /// Package IDs, never the temporary slots in the running shell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_mods: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bare_mods: Vec<String>,
+    pub music_star: bool,
+    pub show_track: bool,
+    pub track_title: bool,
+    pub track_cover: bool,
+    pub track_wave: bool,
+    pub disk: DiskShows,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
-    pub edge: Edge,
+    // Preserve the original [bar] profile keys.
+    #[serde(flatten)]
+    pub style: BarStyle,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub displays: BTreeMap<String, BarStyle>,
     #[serde(deserialize_with = "supported_bar_order")]
     pub order: Vec<Island>,
     pub all_screens: bool,
@@ -190,22 +313,10 @@ pub struct Bar {
     pub hidden_monitors: Vec<String>,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
-    /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
-    /// Only while the bar never hides.
     pub reserve_space: bool,
-    /// App icon size in device-independent pixels.
-    pub icon_size: f32,
-    pub magnify: bool,
     pub middle_click_closes: bool,
-    pub labels: bool,
-    pub music_star: bool,
-    pub show_track: bool,
-    pub track_title: bool,
-    pub track_cover: bool,
-    pub track_wave: bool,
-    pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -221,9 +332,150 @@ fn supported_bar_order<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
     Ok(Vec::<toml::Value>::deserialize(deserializer)?.into_iter().filter_map(|value| value.try_into().ok()).collect())
 }
 
-impl Bar {
+// Existing single-display callers edit the shared defaults.
+impl std::ops::Deref for Bar {
+    type Target = BarStyle;
+    fn deref(&self) -> &BarStyle {
+        &self.style
+    }
+}
+impl std::ops::DerefMut for Bar {
+    fn deref_mut(&mut self) -> &mut BarStyle {
+        &mut self.style
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarSize {
+    Span,
+    Apps,
+    Height,
+    Icon,
+    Quick,
+}
+
+impl BarSize {
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            Self::Span => (50., 100.),
+            Self::Apps => (80., 160.),
+            Self::Height => (34., 60.),
+            Self::Icon => (16., 32.),
+            Self::Quick => (368., 560.),
+        }
+    }
+
+    pub fn slider_range(self, style: &BarStyle) -> (f32, f32) {
+        let (min, max) = self.range();
+        // Keep the requested height on disk if a larger icon raises the minimum temporarily.
+        (if self == Self::Height { min.max(style.icon_size + 6.) } else { min }, max)
+    }
+
+    pub fn get(self, style: &BarStyle) -> f32 {
+        match self {
+            Self::Span => style.span,
+            Self::Apps => style.app_width,
+            Self::Height => style.height,
+            Self::Icon => style.icon_size,
+            Self::Quick => style.quick.width,
+        }
+    }
+
+    pub fn set(self, style: &mut BarStyle, value: f32) {
+        let (min, max) = self.range();
+        let value = if value.is_finite() { value.clamp(min, max).round() } else { self.get(&BarStyle::default()) };
+        match self {
+            Self::Span => style.span = value,
+            Self::Apps => style.app_width = value,
+            Self::Height => style.height = value,
+            Self::Icon => style.icon_size = value,
+            Self::Quick => style.quick.width = value,
+        }
+    }
+}
+
+impl BarStyle {
+    pub fn row_height(&self) -> f32 {
+        self.height.max(BarSize::Height.slider_range(self).0)
+    }
+
+    fn repair(&mut self) {
+        for size in [BarSize::Span, BarSize::Apps, BarSize::Height, BarSize::Icon, BarSize::Quick] {
+            size.set(self, size.get(self));
+        }
+        let mut order = Vec::new();
+        for &tile in self.quick.order.iter().chain(QuickTile::ALL) {
+            if !order.contains(&tile) {
+                order.push(tile);
+            }
+        }
+        self.quick.order = order;
+        for list in [&mut self.hidden_islands, &mut self.bare_islands] {
+            list.retain(|i| !matches!(i, Island::Mod(_)));
+        }
+    }
+
+    pub fn shows(&self, part: BarPart) -> bool {
+        if self.icons_only {
+            return matches!(part, BarPart::Pinned | BarPart::Running);
+        }
+        !self.hidden_parts.contains(&part)
+    }
+
+    pub fn visible(&self, i: Island, order: &[Island]) -> bool {
+        if self.icons_only {
+            return i == Island::Apps;
+        }
+        order.contains(&i) && !self.hidden_islands.contains(&i)
+    }
+
+    pub fn background(&self, i: Island) -> bool {
+        self.shows(BarPart::Background) && !self.bare_islands.contains(&i)
+    }
+
     pub fn shows_track(&self) -> bool {
         self.show_track && (self.track_title || self.track_cover || self.track_wave)
+    }
+}
+
+impl Bar {
+    pub fn for_display(&self, key: Option<&str>) -> &BarStyle {
+        key.and_then(|k| self.displays.get(k)).unwrap_or(&self.style)
+    }
+
+    pub fn edit(&mut self, key: Option<&str>) -> &mut BarStyle {
+        match key {
+            Some(k) => self.displays.entry(k.to_owned()).or_insert_with(|| self.style.clone()),
+            None => &mut self.style,
+        }
+    }
+
+    pub fn shows_island(&self, i: Island) -> bool {
+        self.style.visible(i, &self.order)
+    }
+
+    pub fn set_island(&mut self, i: Island, visible: bool) {
+        self.set_island_for(None, i, visible);
+    }
+
+    pub fn set_island_for(&mut self, key: Option<&str>, i: Island, visible: bool) {
+        if matches!(i, Island::Mod(_)) {
+            return;
+        }
+        if visible && !self.order.contains(&i) {
+            // Adding a slot for one screen must not make it appear on another.
+            self.order.push(i);
+            for style in std::iter::once(&mut self.style).chain(self.displays.values_mut()) {
+                if !style.hidden_islands.contains(&i) {
+                    style.hidden_islands.push(i);
+                }
+            }
+        }
+        let hidden = &mut self.edit(key).hidden_islands;
+        hidden.retain(|v| *v != i);
+        if !visible {
+            hidden.push(i);
+        }
     }
 
     /// Connected display keys, primary first. Temporarily show the primary bar
@@ -261,11 +513,6 @@ impl Bar {
             }
         }
     }
-}
-
-impl Bar {
-    pub const ICON_SIZE_MIN: f32 = 16.0;
-    pub const ICON_SIZE_MAX: f32 = 32.0;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -353,6 +600,8 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,
+            date_style: DateStyle::Weekday,
+            space_keys: false,
             week_starts_monday: true,
             welcomed: false,
             setup_complete: false,
@@ -375,9 +624,15 @@ impl Default for Look {
             glass: Glass::Liquid,
             refract_windows: false,
             refraction: 0.65,
+            liquid_preset: LiquidPreset::Layers,
+            blur: 1.0,
+            fringe: 1.0,
+            stretch: 1.0,
             tint: 0.62,
             accent: String::new(),
             font: String::new(),
+            animations: true,
+            frame_rate: FrameRate::Full,
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
@@ -385,21 +640,22 @@ impl Default for Look {
         }
     }
 }
-impl Default for Bar {
+impl Default for BarStyle {
     fn default() -> Self {
-        use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Apps, Ai, Pill, Status],
-            all_screens: true,
-            hidden_monitors: vec![],
-            apps_on: AppsOn::Everywhere,
-            floating_panels: false,
-            hide: Hide::Never,
-            reserve_space: true,
+            span: 100.,
+            app_width: 100.,
+            height: 40.,
+            quick: QuickLayout::default(),
+            icons_only: false,
+            hidden_islands: vec![],
+            bare_islands: vec![],
+            hidden_parts: vec![],
+            hidden_mods: vec![],
+            bare_mods: vec![],
             icon_size: 26.0,
             magnify: true,
-            middle_click_closes: false,
             labels: true,
             music_star: true,
             show_track: true,
@@ -407,6 +663,24 @@ impl Default for Bar {
             track_cover: true,
             track_wave: true,
             disk: DiskShows::Free,
+        }
+    }
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        use Island::*;
+        Self {
+            style: BarStyle::default(),
+            displays: BTreeMap::new(),
+            order: vec![Disk, Memory, Cpu, Apps, Ai, Pill, Status],
+            all_screens: true,
+            hidden_monitors: vec![],
+            apps_on: AppsOn::Everywhere,
+            floating_panels: false,
+            hide: Hide::Never,
+            reserve_space: true,
+            middle_click_closes: false,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -491,12 +765,21 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            spaces: t.get("spaces").and_then(|v| v.clone().try_into().ok()).unwrap_or_default(),
             mods: section(&t, "mods"),
         };
         c.repair();
         c
     }
     pub fn repair(&mut self) {
+        self.spaces.retain_mut(|space| {
+            space.name = space.name.trim().chars().take(64).collect();
+            space.windows.retain(|w| !w.app.trim().is_empty());
+            space.windows.truncate(64);
+            space.windows.iter_mut().for_each(|w| w.repair());
+            !space.name.is_empty() && !space.windows.is_empty()
+        });
+        self.spaces.truncate(9);
         self.general.auto_update &= self.general.updates;
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
@@ -507,10 +790,14 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.refraction = if self.look.refraction.is_finite() { self.look.refraction.clamp(0.0, 1.0) } else { Look::default().refraction };
+        for value in [&mut self.look.blur, &mut self.look.fringe, &mut self.look.stretch] {
+            *value = if value.is_finite() { value.clamp(0., 2.) } else { 1. };
+        }
         if self.look.glass != Glass::Liquid {
             self.look.refract_windows = false;
         }
-        self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.style.repair();
+        self.bar.displays.values_mut().for_each(BarStyle::repair);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -539,6 +826,16 @@ impl Config {
         self.look.refract_windows = next.get("refract_windows").and_then(toml::Value::as_bool).unwrap_or(false);
     }
 
+    /// First launch only. Older TOML files, including partial ones, keep their original defaults.
+    pub fn load_desktop(path: &Path) -> Config {
+        let mut cfg = Self::load(path);
+        if matches!(path.try_exists(), Ok(false)) {
+            cfg.general.startup_sound = false;
+            cfg.bar.hidden_islands = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Ai];
+        }
+        cfg
+    }
+
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
         if t.parse::<toml::Table>().is_err() {
@@ -557,6 +854,8 @@ impl Config {
             }
         }
         stock.bar.order.retain(|i| !matches!(i, Island::Mod(_)));
+        stock.bar.style.repair();
+        stock.bar.displays.values_mut().for_each(BarStyle::repair);
         let text = toml::to_string_pretty(&stock).map_err(std::io::Error::other)?;
         crate::store::write_atomic(path, text.as_bytes())
     }
@@ -565,6 +864,93 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_workspaces_round_trip_with_other_settings() {
+        use crate::spaces::{Space, Stand};
+        let area = crate::rect(-1280., 40., 1280., 720.);
+        let mut cfg = Config::default();
+        cfg.general.space_keys = true;
+        cfg.spaces.push(Space {
+            name: "Editing".into(),
+            windows: vec![Stand::from_window(r"C:\Tools\editor.exe".into(), "left".into(), area, area, true)],
+        });
+        let loaded = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        assert_eq!(loaded.spaces, cfg.spaces);
+        assert!(loaded.general.space_keys);
+        assert!(Config::parse("[general]\nname='Sam'").spaces.is_empty());
+    }
+
+    #[test]
+    fn custom_bar_hiding_preserves_positions_pins_and_saved_detail_choices() {
+        let mut cfg = Config::parse("[bar]\norder=['cpu','apps','pill','status']\npins=['one']\nhidden_parts=['date','start']\nbare_islands=['cpu']\nhidden_mods=['focus']");
+        for i in [Island::Apps, Island::Pill, Island::Status] {
+            cfg.bar.set_island(i, false);
+        }
+        let before = cfg.bar.clone();
+        cfg.bar.icons_only = true;
+        let mut restored = Config::parse(&toml::to_string(&cfg).unwrap()).bar;
+        assert!(restored.shows_island(Island::Apps));
+        assert!(!restored.background(Island::Apps) && !restored.shows(BarPart::Start) && !restored.shows(BarPart::Indicators));
+        restored.icons_only = false;
+        assert_eq!(restored, before);
+        assert!(!restored.shows(BarPart::Date) && !restored.background(Island::Cpu));
+        for i in [Island::Apps, Island::Pill, Island::Status] {
+            assert!(!restored.shows_island(i));
+            restored.set_island(i, true);
+        }
+        assert_eq!(restored.order, [Island::Cpu, Island::Apps, Island::Pill, Island::Status]);
+        assert_eq!(restored.hidden_mods, ["focus"]);
+    }
+
+    #[test]
+    fn display_styles_fall_back_to_shared_and_survive_disconnect_and_reload() {
+        let path = std::env::temp_dir().join(format!("layers-display-style-{}.toml", std::process::id()));
+        let mut cfg = Config::parse("[bar]\nicon_size=28.0\norder=['cpu','apps','status','pill']\nhidden_parts=['date']\nhidden_monitors=['offline']");
+        let key = r"\\?\DISPLAY#second#{1234}";
+        assert_eq!(cfg.bar.for_display(Some(key)), &cfg.bar.style);
+        assert!(cfg.bar.displays.is_empty());
+        let custom = cfg.bar.edit(Some(key));
+        assert_eq!(custom.icon_size, 28.);
+        assert!(!custom.shows(BarPart::Date));
+        custom.span = 80.;
+        custom.app_width = 140.;
+        custom.edge = Edge::Top;
+        custom.quick.width = 500.;
+        custom.quick.hidden.push(QuickTile::Theme);
+        custom.quick.order.swap(0, 5);
+        cfg.bar.set_island_for(Some(key), Island::Cpu, false);
+        cfg.bar.set_island_for(Some(key), Island::Memory, true);
+        cfg.bar.icon_size = 22.;
+        cfg.bar.toggle_screen(&["primary".into(), "spare".into()], 1);
+        cfg.save(&path).unwrap();
+        let mut saved = Config::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(saved, cfg);
+        let style = saved.bar.for_display(Some(key));
+        assert!(style.visible(Island::Memory, &saved.bar.order));
+        assert!(!style.visible(Island::Cpu, &saved.bar.order));
+        assert_eq!(style.quick.tiles().next(), Some(QuickTile::Night));
+        assert_eq!(style.icon_size, 28.);
+        assert!(saved.bar.shows_island(Island::Cpu));
+        assert!(!saved.bar.shows_island(Island::Memory));
+        saved.bar.displays.remove(key);
+        assert_eq!(saved.bar.for_display(Some(key)).icon_size, 22.);
+        assert_eq!(saved.bar.for_display(Some(key)).quick, QuickLayout::default());
+    }
+
+    #[test]
+    fn repair_bar_dimensions_and_keep_each_quick_action_once() {
+        let cfg = Config::parse(
+            "[bar]\nspan=-3.0\napp_width=1000.0\nheight=nan\n[bar.quick]\nwidth=1.0\norder=['theme','theme','focus']\nhidden=['focus']\n[bar.displays.second]\nheight=82.0\nicon_size=inf",
+        );
+        assert_eq!((cfg.bar.span, cfg.bar.app_width, cfg.bar.height), (50., 160., 40.));
+        assert_eq!(cfg.bar.quick.width, 368.);
+        assert_eq!(cfg.bar.quick.order.len(), QuickTile::ALL.len());
+        assert_eq!(cfg.bar.quick.tiles().take(2).collect::<Vec<_>>(), [QuickTile::Theme, QuickTile::Quiet]);
+        let second = cfg.bar.for_display(Some("second"));
+        assert_eq!((second.height, second.icon_size), (60., 26.));
+    }
+
     #[test]
     fn monitor_visibility_follows_the_device_and_never_strands_the_bar() {
         let b = Config::parse("[bar]\nhidden_monitors=['monitor-A', 'monitor-C']").bar;
@@ -592,6 +978,21 @@ mod tests {
         assert!(legacy.general.updates && !legacy.general.auto_update);
         assert!(Config::parse("[general]\nauto_update=true").general.auto_update);
         assert!(!Config::parse("[general]\nupdates=false\nauto_update=true").general.auto_update);
+    }
+
+    #[test]
+    fn animation_options_survive_an_upgrade_and_reload() {
+        let legacy = Config::parse("[look]\nspeed='snappy'\nglass='liquid'");
+        for rate in ["full", "half", "quarter", "fixed60"] {
+            let cfg = Config::parse(&format!("[look]\nspeed='snappy'\nglass='liquid'\nanimations=false\nframe_rate='{rate}'"));
+            assert_ne!(cfg.look, legacy.look, "animation preferences were ignored");
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            let saved = Config::parse(&encoded);
+            assert_eq!(cfg, saved);
+            assert_eq!(saved.look.speed, MotionSpeed::Snappy);
+            assert_eq!(saved.look.glass, Glass::Liquid);
+            assert!(encoded.contains(&format!("frame_rate = \"{rate}\"")) && encoded.contains("animations = false"));
+        }
     }
 
     #[test]
@@ -712,6 +1113,17 @@ mod tests {
         let _ = std::fs::remove_dir(dir);
     }
     #[test]
+    fn liquid_preset_keeps_old_profiles_and_limits_optical_controls() {
+        let old = Config::parse("[look]\nglass='liquid'\nrefraction=0.73");
+        assert_eq!(old.look.liquid_preset, LiquidPreset::Layers);
+        assert_eq!((old.look.blur, old.look.fringe, old.look.stretch), (1., 1., 1.));
+        let cfg = Config::parse("[look]\nliquid_preset='smooth'\nblur=nan\nfringe=-1\nstretch=3");
+        assert_eq!(cfg.look.liquid_preset, LiquidPreset::Smooth);
+        assert_eq!((cfg.look.blur, cfg.look.fringe, cfg.look.stretch), (1., 0., 2.));
+        assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()).look, cfg.look);
+    }
+
+    #[test]
     fn liquid_uses_wallpaper_until_requested_and_keeps_old_background_choices() {
         let look = |s: &str| Config::parse(s).look;
         assert_eq!(look("").glass, Glass::Liquid);
@@ -739,6 +1151,24 @@ mod tests {
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
+    }
+    #[test]
+    fn first_launch_hides_stats_without_changing_existing_profiles() {
+        let path = std::env::temp_dir().join(format!("layers-startup-{}-{}.toml", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut cfg = Config::load_desktop(&path);
+        assert!(!cfg.general.startup_sound);
+        for id in [Island::Disk, Island::Cpu, Island::Memory, Island::Ai] {
+            assert!(!cfg.bar.visible(id, &cfg.bar.order));
+        }
+        cfg.bar.set_island_for(None, Island::Cpu, true);
+        cfg.save(&path).unwrap();
+        assert_eq!(Config::load_desktop(&path), cfg);
+        std::fs::write(&path, "[bar]\nspan = 83").unwrap();
+        let old = Config::load_desktop(&path);
+        assert!(old.general.startup_sound);
+        assert!(old.bar.hidden_islands.is_empty());
+        assert_eq!(old.bar.span, 83.);
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn a_broken_file_is_kept() {

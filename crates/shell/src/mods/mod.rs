@@ -68,6 +68,9 @@ pub struct Entry {
     pub package: Package,
     pub slot: u16,
     pub view: View,
+    /// Optional artwork supplied by the offline renderer.
+    pub preview_icon: Option<std::rc::Rc<smooth_compose::Bitmap>>,
+    pub preview_panel: Option<std::rc::Rc<smooth_compose::Bitmap>>,
     pub error: Option<String>,
     pub active: bool,
     js: Option<Pipe>,
@@ -195,7 +198,7 @@ impl Entry {
         }
         Ok(changed)
     }
-    fn validate_view(&self, v: &View) -> Result<(), String> {
+    pub(crate) fn validate_view(&self, v: &View) -> Result<(), String> {
         if v.buttons.iter().any(|b| b.window.is_some()) && !self.package.spec.windows {
             return Err("Для управления окнами требуется windows = true".into());
         }
@@ -226,6 +229,7 @@ pub struct Registry {
     pub confirm: Option<u16>,
     pub(crate) hover: Option<Hover>,
     pub(crate) target: Option<wins::WindowTarget>,
+    pub(crate) pinned_targets: BTreeMap<u16, (isize, wins::WindowTarget)>,
     loaded: bool,
 }
 impl Registry {
@@ -258,7 +262,7 @@ impl Registry {
         let (packages, errors) = package::discover(dir);
         Self::from_packages(cfg, packages, errors)
     }
-    fn from_packages(cfg: &mut Config, packages: Vec<Package>, errors: Vec<String>) -> Self {
+    pub(crate) fn from_packages(cfg: &mut Config, packages: Vec<Package>, errors: Vec<String>) -> Self {
         let mut reg = Self { loaded: true, errors, ..Self::default() };
         // Snapshot visible and temporarily disabled positions before a rescan.
         for pref in cfg.mods.values_mut() {
@@ -280,6 +284,8 @@ impl Registry {
                 package,
                 slot,
                 view: View::default(),
+                preview_icon: None,
+                preview_panel: None,
                 error: None,
                 active: false,
                 js: None,
@@ -326,6 +332,13 @@ impl App {
         if matches!(self.panel(), Some(What::Widget(Island::Mod(_)))) {
             self.close(false);
         }
+        while let Some(p) = self.shown.pinned.iter().find(|p| {
+            let What::Widget(Island::Mod(n)) = p.panel.what else { return false };
+            !self.st.mods.get(n).zip(reg.get(n)).is_some_and(|(old, new)| old.id() == new.id() && old.package.digest == new.package.digest)
+        }) {
+            self.close_pinned(p.slot);
+        }
+        reg.pinned_targets = std::mem::take(&mut self.st.mods.pinned_targets);
         self.drop_mod_web();
         // Keep a playing session and live JS instances on a no-op rescan.
         for item in &mut reg.items {
@@ -344,6 +357,13 @@ impl App {
         self.mod_state_changed();
     }
     fn mod_state_changed(&mut self) {
+        while let Some(pin) = self.shown.pinned.iter().find(|p| match p.panel.what {
+            What::Widget(i) => !self.st.mods.island_enabled(i),
+            What::Music => !self.st.mods.music(),
+            _ => false,
+        }) {
+            self.close_pinned(pin.slot);
+        }
         if self.st.mods.hover.is_some_and(|h| !self.st.mods.get(h.slot).is_some_and(Entry::preload)) {
             self.cancel_mod_hover();
         }
@@ -477,11 +497,18 @@ impl App {
     // or an HTML button with the same ID cannot invoke a Windows command.
     fn mod_window_action(&mut self, slot: u16, id: &str, command: WindowAction) {
         let Some(m) = self.st.mods.get(slot) else { return };
-        if self.panel() != Some(&What::Widget(Island::Mod(slot))) || !m.allows_window_button(&self.st.cfg.mods[m.id()], id, command) {
+        let what = What::Widget(Island::Mod(slot));
+        if !self.shown.showing(&what) || !m.allows_window_button(&self.st.cfg.mods[m.id()], id, command) {
             return;
         }
+        let pinned = self.shown.pin_for(&what).is_some();
+        let target = if pinned {
+            self.st.mods.pinned_targets.get(&slot).map(|(h, target)| (*h, target))
+        } else {
+            self.st.mods.target.as_ref().map(|t| (self.before(), t))
+        };
         let front = wins::foreground();
-        let ok = (front == self.before() || self.screens.iter().any(|s| s.input == front)) && self.st.mods.target.as_ref().is_some_and(|target| target.apply(self.before(), command));
+        let ok = target.is_some_and(|(h, target)| (front == h || self.screens.iter().any(|s| s.input == front)) && target.apply(h, command));
         if !ok {
             self.say(&m.package.spec.name.clone(), smooth_core::i18n::tr("Cannot change this window. Select another app and try again."));
         }
@@ -489,8 +516,10 @@ impl App {
         if let Err(err) = m.emit("window-result", json!({"command":command, "ok":ok}), id) {
             m.stop(Some(err));
             self.mod_state_changed();
-            self.close(false);
-        } else if ok {
+            if !pinned {
+                self.close(false);
+            }
+        } else if ok && !pinned {
             self.close(command != WindowAction::Minimize);
         }
         self.after(Tick::Mods, 0);
@@ -522,11 +551,7 @@ impl App {
         }
     }
     pub fn sync_mod_panels(&mut self) {
-        let open = match self.panel() {
-            Some(What::Widget(Island::Mod(n))) => Some(*n),
-            _ => None,
-        };
-        if self.st.mods.items.iter().any(|m| m.active && m.panel_open != (Some(m.slot) == open)) {
+        if self.st.mods.items.iter().any(|m| m.active && m.panel_open != self.shown.showing(&What::Widget(Island::Mod(m.slot)))) {
             self.after(Tick::Mods, 0);
         }
     }
@@ -534,17 +559,14 @@ impl App {
         let mut delay = 1000;
         let mut more = false;
         let mut failed = false;
-        let open = match self.panel() {
-            Some(What::Widget(Island::Mod(n))) => Some(*n),
-            _ => None,
-        };
         for m in &mut self.st.mods.items {
             if !m.active || m.js.is_none() {
                 continue;
             }
             more = true;
             let island = Island::Mod(m.slot);
-            let visible = !matches!(m.package.spec.placement, Placement::Left | Placement::Right) || self.screens.iter().any(|s| s.island(island).is_some());
+            let open = self.shown.showing(&What::Widget(island));
+            let visible = open || !matches!(m.package.spec.placement, Placement::Left | Placement::Right) || self.screens.iter().any(|s| s.island(island).is_some());
             let mut update = || {
                 if m.package.spec.media && !m.media_sent {
                     let data =
@@ -552,8 +574,8 @@ impl App {
                     m.emit("media", json!(data), "")?;
                     m.media_sent = true;
                 }
-                if m.panel_open != (open == Some(m.slot)) {
-                    m.panel_open = open == Some(m.slot);
+                if m.panel_open != open {
+                    m.panel_open = open;
                     m.emit(if m.panel_open { "panel-open" } else { "panel-close" }, Value::Null, "")?;
                 }
                 m.poll(visible)

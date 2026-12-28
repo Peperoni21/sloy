@@ -1,4 +1,4 @@
-/** SLOY API v1. Editor types only. The runtime calls a synchronous global onEvent. */
+/** Layers API v1. Editor types only. The runtime calls a synchronous global onEvent. */
 type SmoothJson = null | boolean | number | string | SmoothJson[] | { [key: string]: SmoothJson };
 type SmoothEvent = {
     readonly api: 1;
@@ -13,7 +13,7 @@ type SmoothEvent = {
 );
 type SmoothWindowAction = "snap-left" | "snap-right" | "center" | "minimize" | "maximize" | "restore";
 interface SmoothButton { id: string; label: string; window?: never }
-/** Native panel, windows = true and user consent. SLOY supplies the command label. */
+/** Native panel, windows = true and user consent. Layers supplies the command label. */
 interface SmoothWindowButton { id: string; window: SmoothWindowAction }
 interface SmoothView {
     label?: string;

@@ -1,0 +1,113 @@
+{
+  "width": 1600,
+  "height": 900,
+  "fps": 30,
+  "frames": 72,
+  "general": {
+    "language": "ru",
+    "name": "Аня"
+  },
+  "look": {
+    "theme": "dark",
+    "glass": "liquid",
+    "refraction": 0.65,
+    "accent": "#84c9ff"
+  },
+  "order": [
+    "cpu",
+    "memory",
+    "mod:focus",
+    "apps",
+    "pill",
+    "status"
+  ],
+  "apps": [
+    {
+      "id": "files",
+      "name": "Проводник",
+      "exe": "C:\\Windows\\explorer.exe",
+      "active": true,
+      "windows": [
+        "Проекты"
+      ]
+    },
+    {
+      "id": "notes",
+      "name": "Блокнот",
+      "exe": "C:\\Windows\\System32\\notepad.exe"
+    },
+    {
+      "id": "calc",
+      "name": "Калькулятор",
+      "exe": "C:\\Windows\\System32\\calc.exe"
+    },
+    {
+      "id": "studio",
+      "name": "Студия",
+      "windows": [
+        "Новая сцена"
+      ],
+      "pinned": false,
+      "exe": "C:\\Windows\\System32\\Taskmgr.exe"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "focus",
+      "name": "Фокус",
+      "glyph": "◐",
+      "view": {
+        "label": "25 мин",
+        "title": "Фокус",
+        "body": "Монтаж ролика",
+        "progress": 0.65,
+        "buttons": [
+          {
+            "id": "pause",
+            "label": "Пауза"
+          },
+          {
+            "id": "stop",
+            "label": "Завершить"
+          }
+        ]
+      }
+    }
+  ],
+  "clock": "19:42",
+  "track": {
+    "title": "Северное сияние",
+    "artist": "Полярный круг",
+    "position": 35,
+    "duration": 200
+  },
+  "pointer": [
+    200,
+    725
+  ],
+  "timeline": [
+    {
+      "at": 16,
+      "pointer": [
+        840,
+        865
+      ]
+    },
+    {
+      "at": 30,
+      "panel": "widget-mod:focus",
+      "pointer": [
+        355,
+        868
+      ]
+    },
+    {
+      "at": 52,
+      "panel": "bar",
+      "pointer": [
+        470,
+        625
+      ]
+    }
+  ]
+}

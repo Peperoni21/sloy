@@ -54,7 +54,9 @@ fn main() -> Result<()> {
             let start = Instant::now();
             let next = engine.tick(frame, scale, &pal, xy, [&pane].into_iter())?;
             let changed = start.elapsed();
-            assert!(next.is_none());
+            // A glint in flight can request a follow-up. Repeating the
+            // same instant below must reuse the pane, even while it moves.
+            assert!(next.is_none_or(|t| t > frame && t <= frame + Duration::from_secs_f64(1. / 60.)));
             let start = Instant::now();
             engine.tick(frame, scale, &pal, xy, [&pane].into_iter())?;
             let cached = start.elapsed();
@@ -63,6 +65,8 @@ fn main() -> Result<()> {
                 reuse.push(cached);
             }
         }
+        let rest = epoch + Duration::from_millis(2400);
+        assert!(engine.tick(rest, scale, &pal, None, [&pane].into_iter())?.is_none());
         report("Pointer change, CPU submit", &mut changes);
         report("Unchanged pane, CPU", &mut reuse);
         // This extra check forces the shader to complete. It includes allocating

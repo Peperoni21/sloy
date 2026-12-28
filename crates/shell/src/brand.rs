@@ -1,4 +1,4 @@
-//! The SLOY mark and short, original Sound cues used by the shell.
+//! The Layers mark and short, original Sound cues used by the shell.
 use smooth_compose::Painter;
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::{rect, Rect};

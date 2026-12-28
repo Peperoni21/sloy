@@ -105,7 +105,12 @@ pub fn web_allowed(url: &str, hosts: &[String]) -> bool {
 }
 impl Manifest {
     pub fn parse(text: &str, folder: &str) -> Result<Self, String> {
-        let mut v: Self = toml::from_str(text).map_err(|e| e.message().chars().take(120).collect::<String>())?;
+        let v: Self = toml::from_str(text).map_err(|e| e.message().chars().take(120).collect::<String>())?;
+        v.validate(folder)
+    }
+
+    pub fn validate(mut self, folder: &str) -> Result<Self, String> {
+        let v = &mut self;
         if v.api != 1 {
             return Err(format!("API {} · supported: 1", v.api));
         }
@@ -151,7 +156,7 @@ impl Manifest {
         } else if v.url.is_some() || !v.domains.is_empty() {
             return Err("Only web panels can navigate".into());
         }
-        Ok(v)
+        Ok(self)
     }
 }
 

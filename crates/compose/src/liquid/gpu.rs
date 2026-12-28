@@ -3,6 +3,7 @@
 use crate::{Bitmap, Shape};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::Rect;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use windows::core::*;
@@ -36,49 +37,102 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
 struct Shaders {
     vs: Vec<u8>,
     ps: Vec<u8>,
+    horizontal: Vec<u8>,
+    vertical: Vec<u8>,
 }
 
 fn shaders() -> Result<&'static Shaders> {
     static CODE: OnceLock<Result<Shaders>> = OnceLock::new();
-    CODE.get_or_init(|| Ok(Shaders { vs: compile(s!("vs"), s!("vs_4_0"))?, ps: compile(s!("ps"), s!("ps_4_0"))? })).as_ref().map_err(Clone::clone)
+    CODE.get_or_init(|| {
+        Ok(Shaders {
+            vs: compile(s!("vs"), s!("vs_4_0"))?,
+            ps: compile(s!("ps"), s!("ps_4_0"))?,
+            horizontal: compile(s!("horizontal"), s!("ps_4_0"))?,
+            vertical: compile(s!("vertical"), s!("ps_4_0"))?,
+        })
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 pub(super) fn prepare() {
     let _ = shaders();
 }
 
-// Matches six float4 registers in liquid.hlsl.
-type Constants = [[f32; 4]; 6];
+// Lens, one register for the expanded viewport and two per neighbour.
+type Constants = [[f32; 4]; 17];
 
 pub(super) struct Texture {
     pub image: ID3D11Texture2D,
     pub view: ID3D11ShaderResourceView,
     pub rect: Rect,
     density: f32,
+    blur: RefCell<Option<Blur>>,
+}
+
+// Two small render targets belong to the source, not individual panes.
+// Each pair of views keeps the underlying texture alive.
+struct BlurTarget {
+    output: ID3D11RenderTargetView,
+    input: ID3D11ShaderResourceView,
+}
+
+struct Blur {
+    temp: BlurTarget,
+    result: BlurTarget,
+    viewport: D3D11_VIEWPORT,
+    step: f32,
+    dirty: bool,
+}
+
+impl Texture {
+    pub(super) fn refresh(&mut self, gpu: &Gpu) {
+        unsafe { gpu.context.GenerateMips(&self.view) };
+        if let Some(blur) = self.blur.get_mut() {
+            blur.dirty = true;
+        }
+    }
 }
 
 pub(crate) struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    surfaces: CompositionGraphicsDevice,
+    // Offscreen views and previews draw straight to a texture.
+    surfaces: Option<CompositionGraphicsDevice>,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
+    horizontal: ID3D11PixelShader,
+    vertical: ID3D11PixelShader,
     constants: ID3D11Buffer,
     sampler: ID3D11SamplerState,
 }
 
 impl Gpu {
     pub(super) fn new(c: &Compositor, driver: D3D_DRIVER_TYPE) -> Result<Self> {
-        let code = shaders()?;
+        let device = Self::device(driver)?;
+        let surfaces = unsafe { c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)? };
+        Self::on_device(device, Some(surfaces))
+    }
+
+    pub(super) fn device(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
         unsafe {
             let mut device = None;
             D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
-            let device = device.ok_or(E_FAIL)?;
+            Ok(device.ok_or(E_FAIL)?)
+        }
+    }
+
+    pub(crate) fn on_device(device: ID3D11Device, surfaces: Option<CompositionGraphicsDevice>) -> Result<Self> {
+        let code = shaders()?;
+        unsafe {
             let context = device.GetImmediateContext()?;
-            let surfaces = c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            let (mut vertex, mut pixel, mut constants, mut sampler) = (None, None, None, None);
+            let (mut vertex, mut constants, mut sampler) = (None, None, None);
             device.CreateVertexShader(&code.vs, None, Some(&mut vertex))?;
-            device.CreatePixelShader(&code.ps, None, Some(&mut pixel))?;
+            let shader = |source: &[u8]| -> Result<ID3D11PixelShader> {
+                let mut shader = None;
+                device.CreatePixelShader(source, None, Some(&mut shader))?;
+                Ok(shader.ok_or(E_FAIL)?)
+            };
             let desc = D3D11_BUFFER_DESC { ByteWidth: size_of::<Constants>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             device.CreateBuffer(&desc, None, Some(&mut constants))?;
             let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -93,7 +147,17 @@ impl Gpu {
                 ..Default::default()
             };
             device.CreateSamplerState(&desc, Some(&mut sampler))?;
-            Ok(Self { device, context, surfaces, vertex: vertex.ok_or(E_FAIL)?, pixel: pixel.ok_or(E_FAIL)?, constants: constants.ok_or(E_FAIL)?, sampler: sampler.ok_or(E_FAIL)? })
+            Ok(Self {
+                pixel: shader(&code.ps)?,
+                horizontal: shader(&code.horizontal)?,
+                vertical: shader(&code.vertical)?,
+                device,
+                context,
+                surfaces,
+                vertex: vertex.ok_or(E_FAIL)?,
+                constants: constants.ok_or(E_FAIL)?,
+                sampler: sampler.ok_or(E_FAIL)?,
+            })
         }
     }
 
@@ -114,7 +178,7 @@ impl Gpu {
             self.device.CreateTexture2D(&desc, None, Some(&mut image))?;
             let image = image.ok_or(E_FAIL)?;
             self.device.CreateShaderResourceView(&image, None, Some(&mut view))?;
-            Ok(Texture { image, view: view.ok_or(E_FAIL)?, rect, density: w as f32 / rect.w })
+            Ok(Texture { image, view: view.ok_or(E_FAIL)?, rect, density: w as f32 / rect.w, blur: RefCell::default() })
         }
     }
 
@@ -127,6 +191,64 @@ impl Gpu {
         Ok(texture)
     }
 
+    fn blur_target(&self, w: u32, h: u32) -> Result<BlurTarget> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            ..Default::default()
+        };
+        let (mut image, mut output, mut input) = (None, None, None);
+        unsafe {
+            self.device.CreateTexture2D(&desc, None, Some(&mut image))?;
+            let image = image.ok_or(E_FAIL)?;
+            self.device.CreateRenderTargetView(&image, None, Some(&mut output))?;
+            self.device.CreateShaderResourceView(&image, None, Some(&mut input))?;
+        }
+        Ok(BlurTarget { output: output.ok_or(E_FAIL)?, input: input.ok_or(E_FAIL)? })
+    }
+
+    // Both passes use the current lens constants. Each output texel
+    // covers about 8 logical pixels regardless of wallpaper resolution.
+    fn blurred(&self, source: &Texture, step: f32) -> Result<ID3D11ShaderResourceView> {
+        let mut slot = source.blur.borrow_mut();
+        if slot.as_ref().is_none_or(|b| b.step != step) {
+            let size = |length: f32| (length / step).ceil().max(1.) as u32;
+            let (w, h) = (size(source.rect.w), size(source.rect.h));
+            *slot = Some(Blur {
+                temp: self.blur_target(w, h)?,
+                result: self.blur_target(w, h)?,
+                viewport: D3D11_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1., ..Default::default() },
+                step,
+                dirty: true,
+            });
+        }
+        let blur = slot.as_mut().ok_or(E_FAIL)?;
+        if blur.dirty {
+            self.pass(&blur.temp.output, blur.viewport, &self.horizontal, &source.view, None);
+            self.pass(&blur.result.output, blur.viewport, &self.vertical, &blur.temp.input, None);
+            blur.dirty = false;
+        }
+        Ok(blur.result.input.clone())
+    }
+
+    fn pass(&self, target: &ID3D11RenderTargetView, vp: D3D11_VIEWPORT, ps: &ID3D11PixelShader, input: &ID3D11ShaderResourceView, soft: Option<ID3D11ShaderResourceView>) {
+        unsafe {
+            let ctx = &self.context;
+            ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            ctx.RSSetViewports(Some(&[vp]));
+            ctx.PSSetShader(ps, None);
+            ctx.PSSetShaderResources(0, Some(&[Some(input.clone()), soft]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None, None]));
+            ctx.OMSetRenderTargets(None, None);
+        }
+    }
+
     fn draw(&self, target: &ID3D11Texture2D, at: POINT, size: SIZE, scene: &Scene, shape: Shape) -> Result<()> {
         let mut rtv = None;
         let r = shape.rect;
@@ -134,55 +256,77 @@ impl Gpu {
         let pointer = scene.light(r);
         let (x, y) = pointer.unwrap_or_default();
         let rgba = |c: Color| [c.r, c.g, c.b, c.a];
-        let data: Constants = [
+        let mut data = Constants::default();
+        data[..7].copy_from_slice(&[
             [r.x, r.y, r.w, r.h],
             [bg.rect.x, bg.rect.y, 1.0 / bg.rect.w, 1.0 / bg.rect.h],
             [shape.radius, scene.scale, bg.density, scene.palette.dark as u8 as f32],
             rgba(scene.palette.tint.0),
             rgba(scene.palette.tint.1),
             [x, y, pointer.is_some() as u8 as f32, scene.strength],
-        ];
+            [scene.margin(), scene.joins.count as f32, scene.joins.travel[0], scene.joins.travel[1]],
+        ]);
+        data[7..15].copy_from_slice(&scene.joins.data);
+        let [px, py, pressure] = scene.joins.pressure;
+        data[15] = [px, py, pressure, scene.palette.liquid_clarity];
+        let optics = scene.palette.optics;
+        // Keep the work grid bounded when the blur slider approaches zero.
+        let step = (if optics.smooth { 4.15 } else { 8. }) * optics.blur.max(0.5);
+        data[16] = [optics.smooth as u8 as f32, optics.blur, optics.fringe, step];
         let vp = D3D11_VIEWPORT { TopLeftX: at.x as f32, TopLeftY: at.y as f32, Width: size.cx as f32, Height: size.cy as f32, MaxDepth: 1.0, ..Default::default() };
         unsafe {
             self.device.CreateRenderTargetView(target, None, Some(&mut rtv))?;
             let ctx = &self.context;
-            // DWM may atlas surfaces together. The viewport includes BeginDraw's
-            // offset, and a triangle writes only our rectangle. Never clear the atlas.
-            ctx.OMSetRenderTargets(Some(&[rtv]), None);
-            ctx.RSSetViewports(Some(&[vp]));
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vertex, None);
-            ctx.PSSetShader(&self.pixel, None);
             ctx.UpdateSubresource(&self.constants, 0, None, data.as_ptr().cast(), 0, 0);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            ctx.PSSetShaderResources(0, Some(&[Some(bg.view.clone())]));
-            ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&[None]));
-            ctx.OMSetRenderTargets(None, None);
         }
+        // The shader interpolates the extents at a join. Even a narrow pill
+        // needs the panel's cached blur there. An ordinary row stays sharp.
+        let cutoff = 56. * scene.scale;
+        let mut needs_blur = r.w.min(r.h) > cutoff;
+        for i in 0..scene.joins.count {
+            let [_, _, w, h] = scene.joins.data[2 * i];
+            needs_blur |= r.w.max(2. * w).min(r.h.max(2. * h)) > cutoff;
+        }
+        let soft = if optics.blur > 0. && (needs_blur || optics.smooth) { self.blurred(bg, step * scene.scale)? } else { bg.view.clone() };
+        // DWM may atlas surfaces together. Draw only the BeginDraw viewport.
+        self.pass(&rtv.ok_or(E_FAIL)?, vp, &self.pixel, &bg.view, Some(soft));
         Ok(())
     }
 
-    // Only --render and tests read a texture back. The input is an app-owned
-    // image. This function has no desktop or capture handle.
-    pub(super) fn preview(&self, scene: &Scene, shape: Shape) -> Result<Rc<Bitmap>> {
-        let (w, h) = (shape.rect.w.ceil() as u32, shape.rect.h.ceil() as u32);
-        let mut desc = D3D11_TEXTURE2D_DESC {
+    fn render(&self, scene: &Scene, shape: Shape) -> Result<ID3D11Texture2D> {
+        let margin = 2 * scene.margin() as u32;
+        let (w, h) = (shape.rect.w.ceil() as u32 + margin, shape.rect.h.ceil() as u32 + margin);
+        let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
             ..Default::default()
         };
-        let (mut target, mut read) = (None, None);
+        let mut target = None;
         unsafe {
             self.device.CreateTexture2D(&desc, None, Some(&mut target))?;
             let target = target.ok_or(E_FAIL)?;
             self.draw(&target, POINT::default(), SIZE { cx: w as i32, cy: h as i32 }, scene, shape)?;
+            Ok(target)
+        }
+    }
+
+    // Only --render and tests read a texture back. The input is an app-owned
+    // image. This function has no desktop or capture handle.
+    pub(super) fn preview(&self, scene: &Scene, shape: Shape) -> Result<Rc<Bitmap>> {
+        let target = self.render(scene, shape)?;
+        let (mut desc, mut read) = (D3D11_TEXTURE2D_DESC::default(), None);
+        unsafe {
+            target.GetDesc(&mut desc);
+            let (w, h) = (desc.Width, desc.Height);
             desc.BindFlags = 0;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
@@ -201,6 +345,37 @@ impl Gpu {
     }
 }
 
+/// One small illustration shared by the lenses in the Appearance preview.
+/// The illustration is supplied by the view, never by desktop duplication.
+pub struct Preview {
+    gpu: Rc<Gpu>,
+    source: Texture,
+    scale: f32,
+    pointer: Option<(f32, f32)>,
+}
+
+impl Preview {
+    pub fn point_at(&mut self, x: f32, y: f32) {
+        self.pointer = Some((x * self.scale, y * self.scale));
+    }
+    pub(crate) fn new(gpu: Rc<Gpu>, area: Rect, scale: f32, draw: impl FnOnce(&IDXGISurface) -> Result<()>) -> Result<Self> {
+        let r = area.scale(scale);
+        let source = gpu.texture(r.w.ceil() as u32, r.h.ceil() as u32, r)?;
+        unsafe {
+            let surface = source.image.cast::<IDXGIResource1>()?.CreateSubresourceSurface(0)?;
+            draw(&surface)?;
+            gpu.context.GenerateMips(&source.view);
+        }
+        Ok(Self { gpu, source, scale, pointer: None })
+    }
+
+    pub(crate) fn lens(&self, area: Rect, radius: f32, palette: &Palette, strength: f32) -> Result<IDXGISurface> {
+        let shape = Shape { rect: area.scale(self.scale), radius: radius * self.scale };
+        let scene = Scene { gpu: &self.gpu, source: &self.source, scale: self.scale, palette, revision: 0, pointer: self.pointer, strength, joins: Default::default() };
+        self.gpu.render(&scene, shape)?.cast()
+    }
+}
+
 pub(crate) struct Scene<'a> {
     pub(super) gpu: &'a Gpu,
     pub(super) source: &'a Texture,
@@ -209,19 +384,40 @@ pub(crate) struct Scene<'a> {
     pub(super) revision: u64,
     pub(super) pointer: Option<(f32, f32)>,
     pub(super) strength: f32,
+    pub(super) joins: super::joins::Joins,
+}
+
+// Keep in sync with the reach of glint() and the bevel in liquid.hlsl.
+pub(super) fn near_rim(r: Rect, scale: f32, (x, y): (f32, f32)) -> bool {
+    let reach = 94.0 * scale;
+    let inner = reach + 15.0 * scale;
+    r.inset(-reach, -reach).contains(x, y) && !r.inset(inner, inner).contains(x, y)
 }
 
 impl Scene<'_> {
+    pub(crate) fn optics(&self) -> smooth_shapes::color::Optics {
+        self.palette.optics
+    }
+
+    pub(crate) fn pressure(&self) -> ([f32; 3], f32) {
+        (self.joins.pressure, self.scale)
+    }
+
+    pub(crate) fn margin(&self) -> f32 {
+        // A smooth union reaches k/4 beyond the rim at the bisector.
+        if self.joins.count == 0 {
+            0.
+        } else {
+            (16. * self.scale).ceil()
+        }
+    }
+
     fn light(&self, r: Rect) -> Option<(f32, f32)> {
-        let reach = 94.0 * self.scale;
-        // The glint only affects the bevel. Avoid repainting a large settings
-        // panel when moving over controls well inside the flat part.
-        let inner = reach + 15.0 * self.scale;
-        self.pointer.filter(|&(x, y)| r.inset(-reach, -reach).contains(x, y) && !r.inset(inner, inner).contains(x, y))
+        self.pointer.filter(|&p| near_rim(r, self.scale, p))
     }
 }
 
-type PaintKey = (Shape, u64, Option<(f32, f32)>);
+type PaintKey = (Shape, u64, Option<(f32, f32)>, super::joins::Joins);
 
 pub(crate) struct Pane {
     surface: ICompositionDrawingSurfaceInterop,
@@ -233,16 +429,17 @@ pub(crate) struct Pane {
 
 impl Pane {
     pub fn new(c: &Compositor, scene: &Scene, fallback: CompositionBrush, shape: Shape) -> Result<Self> {
-        let size = buffer_size(shape, shape);
-        let surface = scene.gpu.surfaces.CreateDrawingSurface(Size { Width: size.cx as f32, Height: size.cy as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let size = buffer_size(shape, shape, scene.margin());
+        let surfaces = scene.gpu.surfaces.as_ref().ok_or(E_FAIL)?;
+        let surface = surfaces.CreateDrawingSurface(Size { Width: size.cx as f32, Height: size.cy as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
         let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
         brush.SetStretch(CompositionStretch::Fill)?;
         Ok(Self { surface: surface.cast()?, size, brush, fallback, last: None })
     }
 
     pub fn paint(&mut self, scene: &Scene, shape: Shape, target: Shape, settled: bool) -> Result<()> {
-        let key = (shape, scene.revision, scene.light(shape.rect));
-        let mut size = buffer_size(shape, target);
+        let key = (shape, scene.revision, scene.light(shape.rect), scene.joins);
+        let mut size = buffer_size(shape, target, scene.margin());
         if !settled {
             // Reserve once for a growth. A shrinking pane releases its large
             // surface only after landing. Ignore small spring overshoots.
@@ -269,7 +466,7 @@ impl Pane {
     }
 }
 
-fn buffer_size(shape: Shape, target: Shape) -> SIZE {
-    let side = |a: f32, b: f32| a.max(b).ceil().clamp(1.0, 8192.0) as i32;
+fn buffer_size(shape: Shape, target: Shape, margin: f32) -> SIZE {
+    let side = |a: f32, b: f32| (a.max(b) + 2. * margin).ceil().clamp(1.0, 8192.0) as i32;
     SIZE { cx: side(shape.rect.w, target.rect.w), cy: side(shape.rect.h, target.rect.h) }
 }

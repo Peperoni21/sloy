@@ -20,21 +20,29 @@ thread_local! { static OWNERS: RefCell<std::collections::BTreeMap<isize,Weak<Pla
 pub(super) struct Live {
     web: ICoreWebView2CompositionController,
     frame: ContainerVisual,
-    hwnd: HWND,
+}
+
+// A windowed WebView sends WM_PARENTNOTIFY to this same host.
+pub(super) fn watch(player: &Rc<Player>) -> Result<()> {
+    unsafe { SetWindowSubclass(player.hwnd, Some(pointer), 1, 0).ok()? };
+    OWNERS.with_borrow_mut(|map| map.insert(player.hwnd.0 as isize, Rc::downgrade(player)));
+    Ok(())
+}
+
+pub(super) fn forget(hwnd: HWND) {
+    OWNERS.with_borrow_mut(|map| map.remove(&(hwnd.0 as isize)));
+    unsafe {
+        let _ = RemoveWindowSubclass(hwnd, Some(pointer), 1);
+    }
 }
 
 impl Live {
-    pub fn new(player: &Rc<Player>, compositor: &Compositor, web: ICoreWebView2CompositionController) -> Result<Self> {
+    pub fn new(compositor: &Compositor, web: ICoreWebView2CompositionController) -> Result<Self> {
         let frame = compositor.CreateContainerVisual()?;
         let root = compositor.CreateContainerVisual()?;
         frame.Children()?.InsertAtTop(&root)?;
-        let hwnd = player.hwnd;
-        unsafe {
-            web.SetRootVisualTarget(&root)?;
-            SetWindowSubclass(hwnd, Some(pointer), 1, 0).ok()?;
-        }
-        OWNERS.with_borrow_mut(|map| map.insert(hwnd.0 as isize, Rc::downgrade(player)));
-        Ok(Self { web, frame, hwnd })
+        unsafe { web.SetRootVisualTarget(&root)? };
+        Ok(Self { web, frame })
     }
 
     pub fn mount(&self, parent: &ContainerVisual, area: Rect, radius: f32) -> Result<()> {
@@ -64,9 +72,7 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.unmount();
-        OWNERS.with_borrow_mut(|map| map.remove(&(self.hwnd.0 as isize)));
         unsafe {
-            let _ = RemoveWindowSubclass(self.hwnd, Some(pointer), 1);
             let _ = self.web.SetRootVisualTarget(None::<&IUnknown>);
         }
     }
@@ -75,6 +81,16 @@ impl Drop for Live {
 unsafe extern "system" fn pointer(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
         let Some(p) = OWNERS.with_borrow(|map| map.get(&(hwnd.0 as isize)).and_then(Weak::upgrade)) else { return DefSubclassProc(hwnd, msg, w, l) };
+        let notified = msg == WM_PARENTNOTIFY && w.0 as u16 as u32 == WM_MBUTTONDOWN;
+        if (notified || matches!(msg, WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP)) && p.visible.get() && p.detachable.get() {
+            if let Some((parent, area, _)) = p.placed.get() {
+                let x = area.x as i32 + l.0 as i16 as i32;
+                let y = area.y as i32 + (l.0 >> 16) as i16 as i32;
+                let event = if msg == WM_MBUTTONUP { crate::win::Ev::Release } else { crate::win::Ev::Press };
+                crate::win::push(event(parent, crate::win::Button::Middle, x, y));
+                return LRESULT(0);
+            }
+        }
         let Some(live) = p.live.get() else { return DefSubclassProc(hwnd, msg, w, l) };
         match msg {
             WM_NCHITTEST => return LRESULT(HTCLIENT as isize),

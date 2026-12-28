@@ -50,11 +50,16 @@ pub fn data_dir() -> PathBuf {
 
 fn profile_dir(base: &std::path::Path) -> PathBuf {
     let current = base.join(smooth_core::APP);
+    let legacy = base.join(smooth_core::LEGACY_APP);
     let previous = base.join("Smooth");
-    if current.is_dir() || !previous.is_dir() {
+    if current.is_dir() {
         current
-    } else {
+    } else if legacy.is_dir() {
+        legacy
+    } else if previous.is_dir() {
         previous
+    } else {
+        current
     }
 }
 

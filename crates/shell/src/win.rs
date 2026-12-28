@@ -286,16 +286,26 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
-/// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
-pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
+/// Rounded boxes (`left, top, right, bottom, radius`) in window pixels.
+pub type RoundBox = (i32, i32, i32, i32, i32);
+
+pub fn region(input: isize, boxes: &[RoundBox]) {
+    region_except(input, boxes, &[]);
+}
+
+pub fn region_except(input: isize, boxes: &[RoundBox], holes: &[RoundBox]) {
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
-        for (l, t, r, b, q) in boxes {
-            let one = CreateRoundRectRgn(*l, *t, *r + 1, *b + 1, *q * 2, *q * 2);
-            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
-            let _ = DeleteObject(one.into());
+        for (rects, mode) in [(boxes, RGN_OR), (holes, RGN_DIFF)] {
+            for &(l, t, r, b, q) in rects {
+                let one = CreateRoundRectRgn(l, t, r + 1, b + 1, q * 2, q * 2);
+                CombineRgn(Some(all), Some(all), Some(one), mode);
+                let _ = DeleteObject(one.into());
+            }
         }
-        SetWindowRgn(hwnd(input), Some(all), false);
+        if SetWindowRgn(hwnd(input), Some(all), false) == 0 {
+            let _ = DeleteObject(all.into());
+        }
     }
 }
 pub fn visible(h: isize, on: bool) {
