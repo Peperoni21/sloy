@@ -1,8 +1,10 @@
 //! The same desktop preview is used during setup and on the Appearance page.
 use crate::ui::{g, Ui};
 use smooth_compose::Painter;
+use smooth_core::appearance::AppearancePreset;
 use smooth_core::color::{rgb, Color};
 use smooth_core::config::{BarPart, Edge, Glass, Island};
+use smooth_core::config::{LiquidPreset, Look, PillPlacement};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::time::Instant;
@@ -20,6 +22,69 @@ pub fn material_name(kind: Glass) -> &'static str {
     }
 }
 
+pub fn preset_name(p: AppearancePreset) -> &'static str {
+    match p {
+        AppearancePreset::Original => tr("Original"),
+        AppearancePreset::Crystal => tr("Crystal"),
+        AppearancePreset::Frost => tr("Frost"),
+        AppearancePreset::Focus => tr("Focus"),
+    }
+}
+
+fn palette(ui: &Ui, l: &Look) -> smooth_core::color::Palette {
+    let mut c = smooth_core::color::Palette::new(ui.c.dark, ui.c.accent, l.tint);
+    if ui.st.look.transparency && !ui.st.cfg.general.resource_mode.opaque() && l.glass == Glass::Liquid {
+        c.optics = smooth_core::color::Optics { smooth: l.liquid_preset == LiquidPreset::Smooth, blur: l.blur, fringe: l.fringe, stretch: if ui.st.animations() { l.stretch } else { 0. } };
+    }
+    c
+}
+
+pub fn card(ui: &mut Ui, r: Rect, preset: AppearancePreset, on: bool) {
+    // Keep reading order stable when only part of the list is repainted.
+    let label = preset_name(preset);
+    let spot = ui.spot(r, label, 15., crate::state::Act::PreviewPreset(Some(preset)));
+    spot.role = crate::ui::Role::Toggle(on);
+    spot.tip = Some(format!("{} · {label}", tr("Preview")));
+    if !ui.p.sees(r) {
+        return;
+    }
+    let mut l = ui.st.cfg.look.clone();
+    preset.apply_to(&mut l);
+    let c = palette(ui, &l);
+    let mut art = r.inset(3., 3.);
+    let caption = art.cut_bottom(30.);
+    let sky = |p: &Painter, rad| {
+        if let Some(Some(image)) = ui.st.preview_art.get() {
+            p.image(image, art, rad, 1.);
+        } else {
+            p.fill_gradient(art, rad, &[(0., rgb(0x4666bd)), (1., rgb(0xcf8795))], true);
+        }
+    };
+    ui.tile(r, 15., if on { c.accent.alpha(0.18) } else { c.card });
+    sky(ui.p, 12.);
+    let image = if ui.st.look.transparency && !ui.st.cfg.general.resource_mode.opaque() { ui.p.liquid_preview(art, |p| sky(p, 0.)).ok() } else { None };
+    let mut inner = art.inset(9., 7.);
+    let pill = inner.cut_top(23.).inset(5., 0.);
+    inner.cut_top(5.);
+    for a in [pill, inner] {
+        if !image.as_ref().is_some_and(|im| ui.p.preview_lens(im, a, 11., &c, l.refraction).is_ok()) {
+            ui.p.fill(a, 11., c.solid);
+        }
+    }
+    ui.center("18:42", pill, 11., 650, c.text);
+    for (i, (a, glyph)) in inner.inset(4., 3.).columns(3, 3.).into_iter().zip([g::WIFI[4], g::SUN, g::SPEAKER]).enumerate() {
+        ui.p.fill(a, 8., if i == 0 { c.accent } else { c.card });
+        ui.p.icon(glyph, a, 13., if i == 0 { c.on_accent } else { c.text });
+    }
+    if on {
+        ui.p.stroke(r, 15., 2., c.accent);
+        let x = art.right() - 7.;
+        ui.p.circle(x, art.y + 7., 10., c.accent);
+        ui.p.icon(g::CHECK, rect(x - 9., art.y - 2., 18., 18.), 11., c.on_accent);
+    }
+    ui.center(label, caption, 12.5, 650, c.text);
+}
+
 pub fn desktop(ui: &Ui, r: Rect) {
     preview(ui, r, ui.st.bar_on(ui.ctx.monitor));
 }
@@ -28,8 +93,9 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
     if !ui.p.sees(r) {
         return;
     }
-    let c = ui.c;
-    let look = &ui.st.cfg.look;
+    let look = &ui.st.appearance.preview(&ui.st.cfg.look);
+    let c = palette(ui, look);
+    let material = if ui.st.cfg.general.resource_mode.opaque() || !ui.st.look.transparency { Glass::Solid } else { look.glass };
     let backdrop = rgb(0x171a38);
     let lilac = rgb(0x8476d5);
     let art = ui.st.preview_art.get_or_init(|| {
@@ -58,7 +124,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         ui.st.preview_edge.value(Instant::now()).clamp(0.0, 1.0)
     };
     let h = (cfg.row_height() * 0.85).clamp(29., 48.);
-    let depth = match ui.st.material() {
+    let depth = match material {
         _ if !ui.st.look.transparency => 0.0,
         Glass::Liquid => look.refraction,
         Glass::Live => 0.22,
@@ -66,10 +132,15 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         Glass::Solid => 0.0,
     };
     let size = (r.h - 60.0).min(r.w * 0.40).max(1.0);
-    let liquid = ui.st.look.transparency && ui.st.material() == Glass::Liquid;
+    let liquid = ui.st.look.transparency && material == Glass::Liquid;
     let windows = liquid && (look.refract_windows || c.optics.smooth);
-    let mark = r.center(size, size).offset(0.0, (0.5 - edge) * if windows { -8.0 } else { h + 8.0 });
+    let separate = cfg.pill.placement == PillPlacement::Top && cfg.visible(Island::Pill, &ui.st.cfg.bar.order);
+    let size = if separate { size.min((r.h - 2. * h - 32.).max(1.)) } else { size };
+    let mark = if separate { r.center(size, size).offset(0., if top { h + 4. } else { 0. }) } else { r.center(size, size).offset(0.0, (0.5 - edge) * if windows { -8.0 } else { h + 8.0 }) };
     let logo = |p: &Painter| {
+        if size < 16. {
+            return;
+        }
         if !ui.st.flat() {
             p.glow(mark.center(size * 1.75, size * 0.95), c.accent.alpha(0.34));
         }
@@ -100,7 +171,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
     let preview = if liquid && (apps && cfg.background(Island::Apps) || status && cfg.background(Island::Status) || pill && cfg.background(Island::Pill)) {
         let margin = if c.optics.smooth { 64. + 38. * c.optics.blur } else { 32. };
         let start = (y - margin).max(r.y);
-        let strip = rect(r.x, start, r.w, (bar.bottom() + margin).min(r.bottom()) - start);
+        let strip = if cfg.pill.placement != PillPlacement::Bar { r } else { rect(r.x, start, r.w, (bar.bottom() + margin).min(r.bottom()) - start) };
         ui.p.liquid_preview(strip, |p| {
             sky(p, 0.);
             if windows {
@@ -124,7 +195,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
                 return;
             }
         }
-        match ui.st.material() {
+        match material {
             _ if !ui.st.look.transparency => ui.p.fill(a, q, c.solid),
             Glass::Solid => ui.p.fill(a, q, c.solid),
             Glass::Wallpaper => {
@@ -186,7 +257,17 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         return;
     }
 
-    let mut pill = row.inset(7.0, 0.0);
+    let mut pill = if cfg.pill.placement == PillPlacement::Bar {
+        row.inset(7., 0.)
+    } else {
+        let mut b = r.inset(12., 8.);
+        if top {
+            b.cut_top(h + 8.);
+        } else {
+            b.cut_bottom(h + 8.);
+        }
+        crate::layout::detached_pill_rect(b, (180., h), &cfg.pill)
+    };
     if pill.w > 0.0 {
         pill = pill.center(pill.w.min(234.0), h);
         draw_glass(Island::Pill, pill);

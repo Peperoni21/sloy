@@ -7,7 +7,7 @@
 #![allow(non_upper_case_globals)]
 use crate::app::App;
 use crate::overlay::Slot;
-use crate::state::{Act, Field, Slide, What};
+use crate::state::{Act, Axis, Field, Slide, What};
 use crate::surface::Place;
 use crate::ui::Role;
 use crate::win::{self, Ev};
@@ -73,6 +73,7 @@ struct Node {
     parent: usize,
     name: String,
     role: Option<Role>,
+    axis: Axis,
     /// In pixels of the window.
     r: Rect,
     value: f32,
@@ -124,6 +125,17 @@ fn encode(s: Slot, p: Place) -> usize {
     };
     surface_no(s) << 20 | body << 19 | (n & 0x3ffff)
 }
+#[cfg(test)]
+pub fn vertical_slider(win: isize, slot: Slot, place: Place) -> usize {
+    let id = encode(slot, place);
+    let tree = snap(win);
+    let node = tree.nodes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(node.role, Some(Role::Slider));
+    assert!(!node.name.is_empty() && !node.hidden);
+    assert_eq!(node.axis, Axis::Vertical);
+    assert!((node.range.value(node.value) - 100.).abs() < 0.01);
+    id
+}
 pub fn decode(id: usize) -> Option<(Slot, Place)> {
     let slot = match id >> 20 {
         1 => Slot::Menu,
@@ -151,6 +163,7 @@ pub fn publish(a: &App) {
                 parent: 0,
                 name: crate::views::title(&a.st, &f.what),
                 role: None,
+                axis: Axis::Horizontal,
                 r: px(f.rect),
                 value: 0.0,
                 range: Range::for_action(&Act::None, &a.st.cfg),
@@ -175,6 +188,7 @@ pub fn publish(a: &App) {
                     parent: group,
                     name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
                     role: Some(spot.role),
+                    axis: spot.axis,
                     r: px(r.offset(f.rect.x, f.rect.y)),
                     value: spot.value,
                     range: Range::for_action(&spot.act, &a.st.cfg),
@@ -388,6 +402,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
             UIA_IsOffscreenPropertyId => VARIANT::from(n.hidden),
             UIA_IsPasswordPropertyId => VARIANT::from(n.secret),
+            UIA_OrientationPropertyId if n.role == Some(Role::Slider) => VARIANT::from(if n.axis == Axis::Vertical { OrientationType_Vertical.0 } else { OrientationType_Horizontal.0 }),
             UIA_HelpTextPropertyId if n.role == Some(Role::Slider) => VARIANT::from(format!("{} {}", n.range.value(n.value), n.range.unit).as_str()),
             UIA_AutomationIdPropertyId => VARIANT::from(format!("{:x}", n.id).as_str()),
             _ => VARIANT::default(),

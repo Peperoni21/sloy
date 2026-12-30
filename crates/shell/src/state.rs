@@ -95,7 +95,11 @@ pub enum Menu {
     Clear(Tab, usize),
     ResetDisplay(String, usize),
     QuickItem(QuickItem),
-    RestoreQuick { item: QuickItem, key: Option<String>, inherited: bool },
+    RestoreQuick {
+        item: QuickItem,
+        key: Option<String>,
+        inherited: bool,
+    },
     Island(Island, Box<Menu>),
     RestoreCapsule {
         island: Island,
@@ -172,6 +176,23 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Axis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+impl Axis {
+    pub fn value(self, r: Rect, x: f32, y: f32) -> f32 {
+        match self {
+            Self::Horizontal if r.w > 0. => (x - r.x) / r.w,
+            Self::Vertical if r.h > 0. => (r.bottom() - y) / r.h,
+            _ => 0.,
+        }
+        .clamp(0., 1.)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +319,11 @@ pub enum Act {
     MoreQuick,
     CustomizeQuick,
     HideQuick(QuickItem),
+    QuickMod(String),
+    EditTiles,
+    PreviewPreset(Option<smooth_core::appearance::AppearancePreset>),
+    ApplyPreset,
+    UndoPreset,
     SideBySide,
     Mute,
     MuteApp(String, bool),
@@ -446,6 +472,7 @@ pub struct State {
     /// Elapsed time in a rendered scene. The live shell uses the system clocks.
     pub frame_time: Option<Duration>,
     pub cfg: Config,
+    pub appearance: smooth_core::appearance::AppearanceEdit,
     pub resources: crate::app::resources::Comparison,
     pub mods: crate::mods::Registry,
     pub web_errors: Vec<u16>,
@@ -491,6 +518,8 @@ pub struct State {
     pub more_quick: bool,
     /// Only while the Appearance page is open. Never written to the profile.
     pub side_by_side: bool,
+    pub edit_tiles: bool,
+    pub tile_drop: Option<(smooth_core::config::QuickTile, bool)>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -582,11 +611,7 @@ impl State {
         let liquid = self.material() == Glass::Liquid;
         let smooth = liquid && look.liquid_preset == LiquidPreset::Smooth;
         let stretch = if smooth && self.animations() && look.style == MotionStyle::Springy { look.stretch } else { 0. };
-        self.pal.optics = if liquid {
-            smooth_core::color::Optics { smooth, blur: look.blur, fringe: look.fringe, stretch }
-        } else {
-            Default::default()
-        };
+        self.pal.optics = if liquid { smooth_core::color::Optics { smooth, blur: look.blur, fringe: look.fringe, stretch } } else { Default::default() };
     }
 
     pub fn apply_look(&mut self) -> smooth_motion::Motion {
@@ -623,7 +648,11 @@ impl State {
     pub fn track_position(&self, track: &os::media::Track) -> f64 {
         let Some(elapsed) = self.frame_time else { return track.now() };
         let position = track.position + if track.playing { elapsed.as_secs_f64() } else { 0.0 };
-        if track.duration > 0.0 { position.min(track.duration) } else { position }
+        if track.duration > 0.0 {
+            position.min(track.duration)
+        } else {
+            position
+        }
     }
 
     pub fn animations(&self) -> bool {
@@ -657,6 +686,7 @@ impl State {
             preview_art: Default::default(),
             prism_art: Default::default(),
             cfg,
+            appearance: Default::default(),
             resources: Default::default(),
             mods: Default::default(),
             web_errors: vec![],
@@ -689,6 +719,8 @@ impl State {
             from_connections: false,
             more_quick: false,
             side_by_side: false,
+            edit_tiles: false,
+            tile_drop: None,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -867,6 +899,10 @@ impl State {
         }
     }
 
+    pub fn detached_pill(&self, monitor: isize) -> bool {
+        self.bar_on(monitor).pill.placement != smooth_core::config::PillPlacement::Bar && self.bar_island(monitor, Island::Pill)
+    }
+
     pub fn bar_island(&self, monitor: isize, i: Island) -> bool {
         let bar = self.bar_on(monitor);
         bar.visible(i, &self.cfg.bar.order)
@@ -890,8 +926,19 @@ impl State {
         self.bar_on(monitor).music_star && self.mods.music()
     }
 
+    pub fn pill_active(&self, monitor: isize) -> bool {
+        match self.pill(monitor) {
+            Pill::Media => self.track.as_ref().is_some_and(|t| t.playing),
+            Pill::Timer | Pill::Next(..) | Pill::Agents => true,
+            _ => false,
+        }
+    }
+
     pub fn pill(&self, monitor: isize) -> Pill {
-        let now = Instant::now();
+        self.pill_at(monitor, Instant::now())
+    }
+
+    fn pill_at(&self, monitor: isize, now: Instant) -> Pill {
         let bar = self.bar_on(monitor);
         let track = self.track.as_ref().filter(|_| bar.shows_track() || bar.music_star && self.mods.music());
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
@@ -979,6 +1026,47 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn v13_visibility_sequence() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        st.track = Some(os::media::Track {
+            app: "test".into(),
+            title: "test".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.,
+            duration: 30.,
+            at: now,
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        });
+        assert_eq!(st.pill_at(0, now), Pill::Media);
+        st.timer = Some(Timer { total: 60, ends: at(60000), paused: None, focus: false });
+        assert_eq!(st.pill_at(0, now), Pill::Timer);
+        st.volume_until = Some(at(350));
+        assert_eq!(st.pill_at(0, at(349)), Pill::Volume);
+        assert_eq!(st.pill_at(0, at(350)), Pill::Timer);
+        st.timer = None;
+        assert_eq!(st.pill_at(0, at(351)), Pill::Media);
+        st.track.as_mut().unwrap().playing = false;
+        st.volume_until = None;
+        assert!(!st.pill_active(0));
+        st.track = None;
+        st.shot = Some(Shot { id: 1, until: at(500), away: false });
+        assert_eq!(st.pill_at(0, at(360)), Pill::Shot);
+        st.toast = Some(Toast {
+            note: os::notify::Note { id: 1, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, link: None },
+            until: at(600),
+            to: To::Sender,
+        });
+        assert_eq!(st.pill_at(0, at(370)), Pill::Toast);
+        assert_eq!(st.pill_at(0, at(600)), Pill::Idle);
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });

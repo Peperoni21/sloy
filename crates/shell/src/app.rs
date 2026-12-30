@@ -46,6 +46,7 @@ pub enum Tick {
     Resources,
     /// Something the pill shows has run out.
     Pill,
+    PillEdge,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -558,7 +559,7 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && self.game.is_none() && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.visible && self.game.is_none() && self.screens.iter().any(|s| s.side.row());
         // The layout code can be the only thing in Status, so poll even before the first code arrives.
         let preview = self.shown.showing(&What::Settings(Page::Look)) || matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel)));
         if (preview || bar) && self.screens.iter().any(|s| self.st.bar_island(s.m.id, Island::Status) && self.st.bar_on(s.m.id).shows(BarPart::Language)) {
@@ -665,6 +666,7 @@ impl App {
                     let _ = self.to.stats.send((want, top));
                 }
             }
+            Tick::PillEdge => self.aside(),
             Tick::Pill => {
                 let now = Instant::now();
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
@@ -713,7 +715,7 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                if let Some(s) = self.screens.iter().find(|s| !s.side.row() && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -968,7 +970,7 @@ impl App {
     }
     /// Let the icon of an app feel something, wherever it can be seen.
     pub fn poke(&mut self, id: &str, p: Poke) {
-        for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
+        for s in self.screens.iter_mut().filter(|s| s.side.row()) {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
@@ -1768,7 +1770,7 @@ impl App {
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
+            if away && !full && s.side.row() && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
                 self.after(Tick::Look, 400);
             }
@@ -1780,19 +1782,56 @@ impl App {
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
-            let side = Side::of(Scene {
+            let mut scene = Scene {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu || self.music_fold.as_ref().is_some_and(|f| f.input == s.input),
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id) || !full && self.shown.pinned.iter().any(|p| p.panel.monitor == id),
                 news: pointed || shot || self.news(id, full),
-            });
-            if s.side != side {
+            };
+            let side = if self.st.detached_pill(id) {
+                use smooth_core::config::PillVisibility;
+                let related = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id && crate::overlay::pill_panel(&self.st, id, &p.what));
+                let dragging = self.shown.moving_pill.is_some_and(|(h, _)| h == s.input);
+                let pill_menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id && matches!(p.what, What::Menu(Menu::Island(Island::Pill, _))));
+                let (x, y) = self.pointer();
+                let (dx, dy) = s.point(x - s.m.x, y - s.m.y);
+                let here = util::monitor_at(x, y) == id;
+                let zone = here && s.pill_zone(&self.st, dx, dy);
+                let over = here && s.side.shows(Island::Pill) && s.island(Island::Pill).is_some_and(|r| r.contains(dx, dy));
+                let folding = self.music_fold.as_ref().is_some_and(|f| f.input == s.input);
+                let hold = related || dragging || pill_menu || folding || over || self.taking.is_some() && s.side.shows(Island::Pill);
+                if related || pill_menu || folding {
+                    scene.used = false;
+                }
+                let mut visible = scene.news
+                    || !full
+                        && (hold
+                            || match self.st.bar_on(id).pill.visibility {
+                                PillVisibility::Always => true,
+                                PillVisibility::Events => self.st.pill_active(id),
+                                PillVisibility::Edge => false,
+                            });
+                if s.manual_pill(&self.st) {
+                    let until = self.screens[n].pill_edge.update(Instant::now(), zone, hold);
+                    visible |= self.screens[n].pill_edge.shown;
+                    if let Some(at) = until {
+                        self.at(Tick::PillEdge, at);
+                    }
+                } else {
+                    self.screens[n].pill_edge = Default::default();
+                }
+                Side::with_pill(scene, visible)
+            } else {
+                self.screens[n].pill_edge = Default::default();
+                Side::of(scene)
+            };
+            if self.screens[n].side != side {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            if pointed {
+            if pointed && !self.st.detached_pill(id) {
                 self.after(Tick::Look, 400);
             }
         }
@@ -1828,7 +1867,9 @@ impl App {
         (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
+        let (x, y) = self.pointer();
+        let (x, y) = s.point(x - s.m.x, y - s.m.y);
+        !s.pill_zone(&self.st, x, y) && self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
     }
     fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < 80.0 * s.scale)
@@ -1891,7 +1932,16 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if self.panel() == Some(&What::Settings(Page::Look)) && what != What::Settings(Page::Look) {
+            self.st.appearance.cancel();
+        }
         if let What::Settings(page) = what {
+            if page != Page::Look {
+                self.st.appearance.cancel();
+            }
+            if page != Page::QuickActions {
+                self.st.edit_tiles = false;
+            }
             if let Some(pin) = self.shown.settings_pin() {
                 let (slot, id, was) = (pin.slot, pin.panel.monitor, pin.panel.what.clone());
                 if self.panel().is_some() {
@@ -2122,6 +2172,8 @@ impl App {
         let Some(index) = self.shown.pinned.iter().position(|p| p.slot == slot) else { return };
         let pin = self.shown.pinned.remove(index);
         if matches!(pin.panel.what, What::Settings(_)) {
+            self.st.appearance.cancel();
+            self.st.edit_tiles = false;
             if self.panel().is_none() {
                 self.set_field(None);
             }
@@ -2156,6 +2208,10 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.set_panel(None) else { return };
+        if matches!(p.what, What::Settings(_)) {
+            self.st.appearance.cancel();
+            self.st.edit_tiles = false;
+        }
         self.st.mods.target = None;
         self.st.side_by_side = false;
         if p.what == What::Welcome(SetupStep::Splash) {
@@ -2578,6 +2634,9 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if smooth_core::appearance::Appearance::from(&was.look) != smooth_core::appearance::Appearance::from(&now.look) {
+            self.st.appearance = Default::default();
         }
         if was.general.startup_sound && !now.general.startup_sound {
             crate::brand::stop();
@@ -3451,5 +3510,268 @@ fn wizard_splash_advances_once_and_respects_reduced_motion() -> Result<()> {
     app.open(splash, None, None);
     assert_eq!(app.panel(), Some(&intro));
     assert!(!app.waiting(Tick::SetupAnimation));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop and isolated profile"]
+fn v13_anchor_window() -> Result<()> {
+    use crate::win::Button;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::*;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    app.shown = Shown::default();
+    app.set(|c| {
+        c.bar.order = vec![Island::Pill, Island::Apps, Island::Status];
+        c.bar.span = 100.;
+    });
+    app.settle();
+    let pos = |app: &App| app.screens[0].island(Island::Pill).unwrap();
+    let old = pos(&app);
+    let s = &app.screens[0];
+    let (h, k) = (s.input, s.scale);
+    let receives = |r: Rect| unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        GetWindowRgn(HWND(h as _), region);
+        let hit = PtInRegion(region, (r.cx() * k) as i32, (r.cy() * k) as i32).as_bool();
+        let _ = DeleteObject(region.into());
+        hit
+    };
+    assert!(receives(old));
+    app.set(|c| c.bar.pill.placement = smooth_core::config::PillPlacement::Top);
+    app.settle();
+    let top = pos(&app);
+    assert!(receives(top) && !receives(old));
+    for cancel in [true, false] {
+        app.input(Ev::Press(h, Button::Middle, (top.cx() * k) as i32, (top.cy() * k) as i32));
+        app.input(Ev::Move(h, 290, 300));
+        app.settle();
+        assert_ne!(pos(&app), top);
+        if cancel {
+            app.input(Ev::Key(27));
+        }
+        app.input(Ev::Release(h, Button::Middle, 290, 300));
+        app.settle();
+        assert_eq!(pos(&app) == top, cancel);
+    }
+    app.leave();
+    Ok(())
+}
+
+#[test]
+fn v13_preset_cancel() {
+    use smooth_core::appearance::*;
+    let path = std::env::temp_dir().join(format!("preset13-{}.toml", std::process::id()));
+    let mut cfg = Config::default();
+    cfg.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut edit = AppearanceEdit { draft: Some(AppearancePreset::Frost), ..Default::default() };
+    let shown = edit.preview(&cfg.look);
+    assert_eq!(AppearancePreset::active(&shown), edit.draft);
+    cfg.general.resource_mode = smooth_core::config::ResourceMode::Performance;
+    edit.cancel();
+    std::thread::sleep(Duration::from_millis(450));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(edit.preview(&cfg.look), Config::load(&path).look);
+    assert_eq!(cfg.general.resource_mode, smooth_core::config::ResourceMode::Performance);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn v13_preset_undo() {
+    use smooth_core::appearance::*;
+    let mut cfg = Config::default();
+    let before = cfg.look.clone();
+    let mut edit = AppearanceEdit { draft: Some(AppearancePreset::Crystal), ..Default::default() };
+    let next = edit.apply(&cfg.look).unwrap();
+    next.restore(&mut cfg.look);
+    cfg.bar.height = 59.;
+    cfg.look.animations = false;
+    edit.undo.take().unwrap().restore(&mut cfg.look);
+    assert_eq!(cfg.look, smooth_core::config::Look { animations: false, ..before });
+    assert_eq!(cfg.bar.height, 59.);
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile and mock audio commands"]
+fn v13_desktop_controls() -> Result<()> {
+    use crate::win::Button;
+    use smooth_core::appearance::AppearancePreset;
+    use smooth_core::config::{PillPlacement, QuickItem, QuickStyle, QuickTile};
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    app.shown = Shown::default();
+
+    let (sound, audio_commands) = std::sync::mpsc::channel();
+    app.to.audio = sound;
+    app.set(|c| {
+        c.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        c.bar.floating_panels = false;
+        c.bar.pill.placement = PillPlacement::Top;
+        c.bar.quick.layout = QuickStyle::Glass;
+        c.bar.quick.hidden = vec![QuickTile::Focus];
+        c.look.animations = false;
+    });
+    let (id, h, k) = (app.screens[0].m.id, app.screens[0].input, app.screens[0].scale);
+    app.message(Msg::Track(Some(os::media::Track {
+        app: "test".into(),
+        title: "test".into(),
+        artist: String::new(),
+        cover: None,
+        playing: true,
+        position: 0.,
+        duration: 30.,
+        at: Instant::now(),
+        can_next: true,
+        can_prev: true,
+        can_seek: true,
+        sources: 1,
+    })));
+    app.settle();
+    let mut track = app.st.track.clone().unwrap();
+    track.title = "Another track".into();
+    app.st.timer = Some(Timer { total: 60, ends: Instant::now() + Duration::from_secs(60), paused: None, focus: false });
+    app.st.volume_until = Some(Instant::now() + Duration::from_millis(250));
+    app.message(Msg::Track(Some(track)));
+    assert_eq!(app.st.pill(id), Pill::Volume);
+    app.open(What::Player, Some(id), None);
+    app.settle();
+    let panel = app.screens[0].island(Island::Pill).unwrap();
+    std::thread::sleep(Duration::from_millis(255));
+    app.tick(Tick::Pill);
+    app.settle();
+    assert_eq!(app.st.pill(id), Pill::Timer);
+    assert_eq!(app.panel(), Some(&What::Player));
+    assert_eq!(panel, app.screens[0].island(Island::Pill).unwrap());
+    app.input(Ev::Key(27));
+    app.settle();
+    assert!(app.panel().is_none());
+    assert!(app.st.track.as_ref().unwrap().playing);
+    app.st.timer.as_mut().unwrap().ends = Instant::now() + Duration::from_millis(35);
+    std::thread::sleep(Duration::from_millis(40));
+    app.tick(Tick::Second);
+    app.settle();
+    assert!(app.st.timer.is_none());
+    app.open(What::Quick(Quick::Main), Some(id), None);
+    app.settle();
+    let slot = Slot::Bar(Island::Status);
+    let s = &app.screens[0];
+    let page = &s.surface(slot).unwrap().page;
+    let place = page.order().into_iter().find(|&p| matches!(page.spot(p).unwrap().act, Act::Slide(Slide::Volume))).unwrap();
+    let (spot, rail) = s.spot(slot, place).unwrap();
+    assert_eq!(spot.axis, Axis::Vertical);
+    let px = |v: f32| (v * k).round() as i32;
+    app.input(Ev::Press(h, Button::Left, px(rail.cx()), px(rail.cy())));
+    assert!((app.st.sound.volume - 0.5).abs() < 0.02);
+    app.message(Msg::Track(None));
+    app.settle();
+    app.input(Ev::Move(h, px(rail.x - 90.), px(rail.bottom() + 20.)));
+    assert_eq!(app.st.sound.volume, 0.);
+    app.input(Ev::Release(h, Button::Left, px(rail.x - 90.), px(rail.y - 20.)));
+    app.settle();
+    assert_eq!(app.st.sound.volume, 1.);
+    assert!(audio_commands.try_iter().any(|c| matches!(c, audio::Cmd::Volume(1.))));
+    let page = &app.screens[0].surface(slot).unwrap().page;
+    let place = page.order().into_iter().find(|&p| matches!(page.spot(p).unwrap().act, Act::Slide(Slide::Volume))).unwrap();
+    crate::uia::publish(&app);
+    let control = crate::uia::vertical_slider(h, slot, place);
+    app.asked(h, control, crate::uia::Ask::Value(0.45));
+    app.asked(h, control, crate::uia::Ask::Focus);
+    app.settle();
+    app.input(Ev::Key(38));
+    app.settle();
+    assert!((app.st.sound.volume - 0.50).abs() < 0.001);
+    app.input(Ev::Key(40));
+    app.settle();
+    assert!((app.st.sound.volume - 0.45).abs() < 0.001);
+    assert_eq!(app.panel(), Some(&What::Quick(Quick::Main)));
+    app.open(What::Settings(Page::QuickActions), Some(id), None);
+    app.act(Act::EditTiles, app.keyboard());
+    app.settle();
+    let tile = |app: &App, tile| {
+        let s = app.screens[0].surface(Slot::Sheet).unwrap();
+        let r = s.page.out.previews.iter().find(|(t, _)| *t == crate::ui::PreviewTarget::Quick(QuickItem::Action(tile))).unwrap().1;
+        (px(r.cx() + s.rect.x), px(r.cy() + s.rect.y))
+    };
+    let before = app.st.cfg.bar.quick.order.clone();
+    for cancel in [true, false] {
+        let (x, y) = tile(&app, QuickTile::Theme);
+        let (tx, ty) = tile(&app, QuickTile::Quiet);
+        app.input(Ev::Press(h, Button::Left, x, y));
+        app.input(Ev::Move(h, tx, ty));
+        app.settle();
+        assert_eq!(app.st.tile_drop, Some((QuickTile::Quiet, false)));
+        if cancel {
+            app.input(Ev::Key(27));
+        }
+        app.input(Ev::Release(h, Button::Left, tx, ty));
+        app.settle();
+        assert_eq!(app.st.cfg.bar.quick.order == before, cancel);
+        assert!(app.st.tile_drop.is_none());
+    }
+    assert_eq!(&app.st.cfg.bar.quick.order[..2], &[QuickTile::Theme, QuickTile::Focus]);
+    let tab_enter = |app: &mut App, matches: fn(&crate::ui::Spot) -> bool| {
+        app.show_focus(None);
+        for _ in 0..80 {
+            app.input(Ev::Key(9));
+            app.settle();
+            if app.focus.is_some_and(|(_, slot, p)| app.screens[0].spot(slot, p).is_some_and(|(s, _)| matches(s))) {
+                app.input(Ev::Key(13));
+                app.settle();
+                return;
+            }
+        }
+        panic!("control unreachable by keyboard");
+    };
+    tab_enter(&mut app, |s| s.label == tr("Move down") && s.preview == Some(crate::ui::PreviewTarget::Quick(QuickItem::Action(QuickTile::Theme))));
+    assert_eq!(&app.st.cfg.bar.quick.order[..3], &[QuickTile::Quiet, QuickTile::Focus, QuickTile::Theme]);
+    app.open(What::Settings(Page::Quick), Some(id), None);
+    app.settle();
+    tab_enter(&mut app, |s| s.label == tr("Compact view"));
+    assert_eq!(app.st.cfg.bar.quick.layout, QuickStyle::Compact);
+    tab_enter(&mut app, |s| s.label == tr("Tiles"));
+    assert_eq!(app.st.cfg.bar.quick.layout, QuickStyle::Glass);
+    app.open(What::Settings(Page::Look), Some(id), None);
+    app.settle();
+    app.save();
+    let saved = std::fs::read(file("config.toml")).unwrap();
+    let old = app.st.cfg.look.clone();
+    tab_enter(&mut app, |s| matches!(s.act, Act::PreviewPreset(Some(AppearancePreset::Frost))));
+    assert_eq!(app.st.appearance.draft, Some(AppearancePreset::Frost));
+    app.settle();
+    assert!(!app.unsaved.config);
+    std::thread::sleep(Duration::from_millis(410));
+    app.tick(Tick::Save);
+    assert_eq!(std::fs::read(file("config.toml")).unwrap(), saved);
+    app.input(Ev::Key(27));
+    assert!(app.st.appearance.draft.is_none());
+    assert_eq!(app.st.cfg.look, old);
+    assert_eq!(app.panel(), Some(&What::Settings(Page::Look)));
+    app.act(Act::PreviewPreset(Some(AppearancePreset::Crystal)), app.keyboard());
+    app.act(Act::ApplyPreset, app.keyboard());
+    assert_eq!(AppearancePreset::active(&app.st.cfg.look), Some(AppearancePreset::Crystal));
+    app.set(|c| c.bar.height = 59.);
+    app.act(Act::UndoPreset, app.keyboard());
+    assert_eq!(app.st.cfg.look, old);
+    assert_eq!(app.st.cfg.bar.height, 59.);
+    app.act(Act::PreviewPreset(Some(AppearancePreset::Frost)), app.keyboard());
+    app.close(false);
+    assert!(app.st.appearance.draft.is_none());
+    app.save();
+    assert_eq!(Config::load(&file("config.toml")).bar, app.st.cfg.bar);
+    app.leave();
     Ok(())
 }

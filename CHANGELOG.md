@@ -2,6 +2,20 @@
 
 Each version below supplies the release notes for Layers.
 
+## 1.3.0
+
+- Keep music, timers and alerts above the desktop while the app bar hides. Choose the top centre or drag the pill into place with the middle mouse button.
+- Choose Classic, Compact or Tiles for Win+A on each display. Reorder quick actions, resize tiles and add shortcuts to enabled mods.
+- Preview Original, Crystal, Frost or Focus before applying the style to all displays. Restore the previous style without undoing other settings.
+- Existing profiles keep their bar order, menu and appearance. New profiles start with the pill in the bar and Classic controls.
+
+### Русский
+
+- Вынесите капсулу с музыкой, таймером и уведомлениями наверх. Она может оставаться на экране, когда панель приложений скрыта.
+- Выберите классическое, компактное или плиточное меню Win+A для каждого экрана. Меняйте порядок и ширину плиток, добавляйте ярлыки включённых модов.
+- Примерьте «Оригинал», «Кристалл», «Иней» или «Фокус» сразу для всех экранов. После применения можно вернуть прежнее оформление, сохранив остальные изменения.
+- При обновлении сохраняются порядок капсул, состав меню и оформление. По умолчанию капсула остаётся в панели, а меню открывается в классическом виде.
+
 ## 1.2.0
 
 - Settings opens on an overview with current values, grouped navigation and shortcuts. Press Ctrl + F to find controls by name or by common search terms.

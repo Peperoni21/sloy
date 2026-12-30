@@ -1099,6 +1099,11 @@ fn russian_settings_queries_surface_the_controls() -> Result<()> {
             st.cfg.feeds.clipboard = false;
         }
         for (queries, page, label) in [
+            ("положение капсулы|плавающая", Page::BarIslands, "Положение капсулы"),
+            ("видимость капсулы", Page::BarIslands, "Видимость капсулы"),
+            ("вид меню|компактный", Page::Quick, "Вид меню"),
+            ("редактировать плитки", Page::QuickActions, "Редактировать плитки"),
+            ("кристалл", Page::Look, "Кристалл"),
             ("добрый день|имя|приветствие", Page::General, "Ваше имя"),
             ("вернуть часы|дата справа", Page::BarIslands, "Часы и индикаторы"),
             ("пуск|призма|значок Windows", Page::Search, "Значок «Пуска»"),

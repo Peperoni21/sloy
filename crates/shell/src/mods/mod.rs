@@ -243,6 +243,9 @@ impl Registry {
     pub fn find(&self, id: &str) -> Option<&Entry> {
         self.items.iter().find(|m| m.id() == id)
     }
+    pub fn shortcut(&self, id: &str) -> Option<u16> {
+        self.find(id).filter(|m| m.active).map(|m| m.slot)
+    }
     pub fn enabled(&self, id: &str) -> bool {
         // Static renderer fixtures have no live registry or workers.
         !self.loaded || self.find(id).is_some_and(|m| m.active)
@@ -506,11 +509,7 @@ impl App {
             return;
         }
         let pinned = self.shown.pin_for(&what).is_some();
-        let target = if pinned {
-            self.st.mods.pinned_targets.get(&slot).map(|(h, target)| (*h, target))
-        } else {
-            self.st.mods.target.as_ref().map(|t| (self.before(), t))
-        };
+        let target = if pinned { self.st.mods.pinned_targets.get(&slot).map(|(h, target)| (*h, target)) } else { self.st.mods.target.as_ref().map(|t| (self.before(), t)) };
         let front = wins::foreground();
         let ok = target.is_some_and(|(h, target)| (front == h || self.screens.iter().any(|s| s.input == front)) && target.apply(h, command));
         if !ok {

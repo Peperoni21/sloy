@@ -68,6 +68,30 @@ ffmpeg -framerate 30 -i 'frames/frame-%06d.png' -c:v libx264 -pix_fmt yuv420p -c
 - Для варианта Smooth задайте `"look": {"glass": "liquid", "liquid_preset": "smooth"}`. Значения `blur`, `fringe` и `stretch` принимают числа от 0 до 2. За стандартный уровень принят 1.
 - `clock` принимает время в формате `19:42`. Доступны `cpu` и `volume` от 0 до 1, `battery` от 0 до 100 и `temperature` в градусах Цельсия. `track` принимает `title`, `artist`, `position` и `duration` в секундах. Состояние капсулы задаёт `pill` со значением `music`, `idle`, `volume`, `timer`, `toast`, `code`, `next`, `agent` или `agents`.
 
+## Капсула, меню и стекло в 1.3
+
+Воспроизводимый кадр с тестовой медиасессией и плитками можно получить из такого файла.
+
+```json
+{
+  "width": 1440, "height": 900, "scale": 1.25,
+  "general": {"language": "ru", "resource_mode": "balanced"},
+  "bar": {
+    "edge": "bottom",
+    "pill": {"placement": "top", "visibility": "always"},
+    "quick": {"layout": "glass", "width": 424.0, "wide": ["theme"]}
+  },
+  "order": ["apps", "pill", "status"],
+  "pill": "music", "panel": "quick", "appearance_preset": "crystal",
+  "track": {"title": "Вечерний город", "artist": "Пример", "position": 32, "duration": 190}
+}
+```
+
+- Внутри объекта `bar` поле `pill` отвечает за размещение. Варианты `placement` — `bar`, `top`, `floating`. Для плавающей позиции `x` и `y` задают доли свободного пути от 0 до 1. Варианты `visibility` — `always`, `events`, `edge`. Для статичного снимка используйте `always`.
+- Верхнеуровневое `pill` задаёт событие. Явно переданный трек остаётся в меню под таймером, кодом, уведомлением и индикатором громкости. В `timeline` укажите кадр возврата к таймеру или музыке явно.
+- Значения `bar.quick.layout` — `classic`, `compact`, `glass`. `wide` перечисляет двойные плитки. Чтобы увидеть дополнительные действия, задайте `panel` равным `quick-more`.
+- `appearance_preset` принимает `original`, `crystal`, `frost` или `focus`. Он применяет те же поля поверх `look`, что и галерея настроек. Уберите его для ручного управления. Для раскладки 1.2 оставьте `bar` и `classic` или опустите оба новых поля.
+
 ## Приложения и виджеты
 
 В `apps` у каждого приложения свой `id`. Поле `icon` принимает PNG или ICO, `exe` извлекает значок из программы. Если оба поля пропущены, Layers ищет значок по ID приложения Windows и при отсутствии рисует начальную букву. `pinned` по умолчанию включён. Для работающего приложения задайте список заголовков `windows`. Одно приложение можно выделить через `active`. Изображение `preview` используется в переключателе и в превью окон.

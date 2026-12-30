@@ -15,6 +15,26 @@ macro_rules! choice {
     };
 }
 
+choice!(PillPlacement { Bar, Top, Floating });
+choice!(PillVisibility { Always, Events, Edge });
+choice!(QuickStyle { Classic, Compact, Glass });
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PillLayout {
+    pub placement: PillPlacement,
+    pub visibility: PillVisibility,
+    /// Fractions of the available travel, independent of resolution and scale.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for PillLayout {
+    fn default() -> Self {
+        Self { placement: PillPlacement::Bar, visibility: PillVisibility::Always, x: 0.5, y: 0. }
+    }
+}
+
 choice!(Edge { Bottom, Top });
 choice!(HomeTab { Todo, Notes, Stash });
 choice!(
@@ -292,25 +312,87 @@ impl QuickItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickLayout {
+    pub layout: QuickStyle,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "known_tiles")]
+    pub wide: Vec<QuickTile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mod_ids: Vec<String>,
     pub width: f32,
     pub network: bool,
     pub bluetooth: bool,
     pub brightness: bool,
     pub volume: bool,
     pub tray: bool,
+    #[serde(deserialize_with = "known_tiles")]
     pub order: Vec<QuickTile>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "known_tiles")]
     pub hidden: Vec<QuickTile>,
+}
+
+fn known_tiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<QuickTile>, D::Error> {
+    let mut list = vec![];
+    for t in Vec::<toml::Value>::deserialize(d)?.into_iter().filter_map(|v| v.try_into().ok()) {
+        if !list.contains(&t) {
+            list.push(t);
+        }
+    }
+    Ok(list)
 }
 
 impl Default for QuickLayout {
     fn default() -> Self {
-        Self { width: 424., network: true, bluetooth: true, brightness: true, volume: true, tray: true, order: QuickTile::ALL.to_vec(), hidden: vec![] }
+        Self {
+            layout: QuickStyle::Classic,
+            wide: vec![],
+            mod_ids: vec![],
+            width: 424.,
+            network: true,
+            bluetooth: true,
+            brightness: true,
+            volume: true,
+            tray: true,
+            order: QuickTile::ALL.to_vec(),
+            hidden: vec![],
+        }
     }
 }
 
 impl QuickLayout {
     pub const COLUMNS: usize = 4;
+
+    pub fn span(&self, tile: QuickTile) -> usize {
+        if self.layout == QuickStyle::Glass && self.wide.contains(&tile) {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn first_count(&self) -> usize {
+        let mut used = 0;
+        self.tiles()
+            .take_while(|&t| {
+                used += self.span(t);
+                used <= Self::COLUMNS
+            })
+            .count()
+    }
+
+    pub fn reset_controls(&mut self) {
+        self.width = Self::default().width;
+        for i in QuickItem::CONTROLS {
+            self.set_visible(i, true);
+        }
+    }
+
+    /// Move to the visible target position without touching any hidden slots.
+    pub fn insert_action(&mut self, tile: QuickTile, target: QuickTile) {
+        let Some(from) = self.tiles().position(|t| t == tile) else { return };
+        let Some(to) = self.tiles().position(|t| t == target) else { return };
+        for _ in 0..from.abs_diff(to) {
+            self.move_action(tile, to > from);
+        }
+    }
 
     pub fn tiles(&self) -> impl Iterator<Item = QuickTile> + '_ {
         self.order.iter().copied().filter(|t| !self.hidden.contains(t))
@@ -347,11 +429,7 @@ impl QuickLayout {
     pub fn move_action(&mut self, tile: QuickTile, down: bool) {
         let visible = |t: &QuickTile| !self.hidden.contains(t);
         let Some(i) = self.order.iter().position(|t| *t == tile && visible(t)) else { return };
-        let next = if down {
-            self.order[i + 1..].iter().position(visible).map(|offset| i + 1 + offset)
-        } else {
-            self.order[..i].iter().rposition(visible)
-        };
+        let next = if down { self.order[i + 1..].iter().position(visible).map(|offset| i + 1 + offset) } else { self.order[..i].iter().rposition(visible) };
         if let Some(j) = next {
             self.order.swap(i, j);
         }
@@ -363,6 +441,7 @@ impl QuickLayout {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarStyle {
+    pub pill: PillLayout,
     pub edge: Edge,
     /// Fraction of the screen and width of app buttons, in percent.
     pub span: f32,
@@ -495,6 +574,9 @@ impl BarStyle {
     }
 
     fn repair(&mut self) {
+        for (v, default) in [(&mut self.pill.x, 0.5), (&mut self.pill.y, 0.)] {
+            *v = if v.is_finite() { v.clamp(0., 1.) } else { default };
+        }
         for size in [BarSize::Span, BarSize::Apps, BarSize::Height, BarSize::Icon, BarSize::Quick] {
             size.set(self, size.get(self));
         }
@@ -505,6 +587,8 @@ impl BarStyle {
             }
         }
         self.quick.order = order;
+        let mut seen = std::collections::HashSet::new();
+        self.quick.mod_ids.retain(|id| crate::mods::valid_id(id) && seen.insert(id.clone()));
         for list in [&mut self.hidden_islands, &mut self.bare_islands] {
             list.retain(|i| !matches!(i, Island::Mod(_)));
         }
@@ -745,6 +829,7 @@ impl Default for BarStyle {
             span: 100.,
             app_width: 100.,
             height: 40.,
+            pill: PillLayout::default(),
             quick: QuickLayout::default(),
             icons_only: false,
             hidden_islands: vec![],
@@ -844,7 +929,7 @@ impl Ai {
 impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
-        let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
+        let Ok(mut t) = text.parse::<toml::Table>() else { return Config::default() };
         fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
@@ -860,6 +945,31 @@ impl Config {
                 }
             }
             toml::Value::Table(good).try_into().unwrap_or_default()
+        }
+        // Repair nested layouts before section recovery can discard all displays.
+        fn layouts(style: &mut toml::Table) {
+            fn clean<T: serde::de::DeserializeOwned>(style: &mut toml::Table, key: &str) {
+                let Some(value) = style.get_mut(key) else { return };
+                if value.clone().try_into::<T>().is_ok() {
+                    return;
+                }
+                let Some(fields) = value.as_table_mut() else {
+                    style.remove(key);
+                    return;
+                };
+                fields.retain(|name, v| {
+                    let one = toml::Table::from_iter([(name.to_owned(), v.clone())]);
+                    toml::Value::Table(one).try_into::<T>().is_ok()
+                });
+            }
+            clean::<PillLayout>(style, "pill");
+            clean::<QuickLayout>(style, "quick");
+        }
+        if let Some(bar) = t.get_mut("bar").and_then(toml::Value::as_table_mut) {
+            layouts(bar);
+            if let Some(displays) = bar.get_mut("displays").and_then(toml::Value::as_table_mut) {
+                displays.iter_mut().filter_map(|(_, v)| v.as_table_mut()).for_each(layouts);
+            }
         }
         let mut c = Config {
             general: section(&t, "general"),
@@ -974,6 +1084,90 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn v13_editor_order() {
+        use QuickTile::*;
+        let mut c = Config::parse("[bar.displays.tv.quick]\norder=['quiet','focus','snip','theme','theme']\nmod_ids=['focus','missing','focus','Bad!']\nwide=['theme','theme','unknown']");
+        let q = &mut c.bar.edit(Some("tv")).quick;
+        q.set_visible(QuickItem::Action(Focus), false);
+        q.insert_action(Theme, Quiet);
+        q.set_visible(QuickItem::Action(Focus), true);
+        assert_eq!(&q.order[..4], &[Theme, Focus, Quiet, Snip]);
+        assert_eq!(q.mod_ids, ["focus", "missing"]);
+        assert_eq!(q.wide, [Theme]);
+        q.layout = QuickStyle::Glass;
+        assert_eq!(q.first_count(), 3);
+        q.reset_controls();
+        assert_eq!(q.first_count(), 3);
+        let mut saved = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(saved, c);
+        saved.bar.displays.remove("tv");
+        assert_eq!(saved.bar.for_display(Some("tv")).quick, QuickLayout::default());
+    }
+
+    #[test]
+    fn v13_profile_legacy() {
+        let c = Config::parse(LEGACY);
+        let fresh = Config::load_desktop(&std::env::temp_dir().join(format!("missing-13-{}", std::process::id())));
+        assert_eq!(fresh.general.resource_mode, ResourceMode::Balanced);
+        assert_eq!(c.general.resource_mode, ResourceMode::Quality);
+        for cfg in [fresh, c] {
+            assert_eq!(cfg.bar.pill, PillLayout::default());
+            assert_eq!(cfg.bar.quick.layout, QuickStyle::Classic);
+        }
+    }
+
+    const LEGACY: &str = r#"
+[bar]
+order=['apps','pill','status']
+hidden_monitors=['second']
+[bar.quick]
+hidden=['focus']
+[bar.displays.first]
+height=52.0
+[bar.displays.second]
+edge='top'
+[bar.displays.second.quick]
+width=498.0
+[mods.focus]
+enabled=true
+grant="saved"
+"#;
+
+    #[test]
+    fn v13_profile_bad_nested_value() {
+        for value in ["'unknown'", "42", "false"] {
+            let c = Config::parse(&LEGACY.replace("width=498.0", &format!("width=498.0\nlayout={value}\n[bar.displays.second.pill]\nplacement=12\nvisibility='edge'\nx='oops'\ny=inf")));
+            let second = &c.bar.displays["second"];
+            assert_eq!(second.quick.width, 498.);
+            assert_eq!(second.quick.layout, QuickStyle::Classic);
+            assert_eq!(second.edge, Edge::Top);
+            assert_eq!(second.pill, PillLayout { visibility: PillVisibility::Edge, ..Default::default() });
+            assert_eq!(c.bar.displays["first"].height, 52.);
+        }
+        let cfg = Config::parse("[bar.pill]\nx=nan\ny=2.0");
+        assert_eq!((cfg.bar.pill.x, cfg.bar.pill.y), (0.5, 1.));
+    }
+
+    #[test]
+    fn v13_profile_roundtrip() {
+        let mut c = Config::parse(LEGACY);
+        assert_eq!(c.bar.order, [Island::Apps, Island::Pill, Island::Status]);
+        assert_eq!(c.bar.quick.hidden, [QuickTile::Focus]);
+        assert_eq!(c.mods["focus"].grant, "saved");
+        assert_eq!(c.bar.hidden_monitors, ["second"]);
+        let file = std::env::temp_dir().join(format!("layers-13-{}.toml", std::process::id()));
+        for upgraded in [false, true] {
+            if upgraded {
+                let b = c.bar.edit(Some("first"));
+                b.pill = PillLayout { placement: PillPlacement::Floating, visibility: PillVisibility::Events, x: 0.2, y: 0.8 };
+                b.quick.layout = QuickStyle::Glass;
+            }
+            c.save(&file).unwrap();
+            assert_eq!(Config::load_desktop(&file), c);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+    #[test]
     fn today_prefers_tasks_and_respects_the_saved_visible_tab() {
         let mut home = toml::from_str::<Home>("calendar = true").unwrap();
         assert_eq!(home.first_tab(), Some(HomeTab::Todo));
@@ -995,10 +1189,7 @@ mod tests {
         let area = crate::rect(-1280., 40., 1280., 720.);
         let mut cfg = Config::default();
         cfg.general.space_keys = true;
-        cfg.spaces.push(Space {
-            name: "Editing".into(),
-            windows: vec![Stand::from_window(r"C:\Tools\editor.exe".into(), "left".into(), area, area, true)],
-        });
+        cfg.spaces.push(Space { name: "Editing".into(), windows: vec![Stand::from_window(r"C:\Tools\editor.exe".into(), "left".into(), area, area, true)] });
         let loaded = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
         assert_eq!(loaded.spaces, cfg.spaces);
         assert!(loaded.general.space_keys);

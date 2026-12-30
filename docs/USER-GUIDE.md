@@ -1,4 +1,4 @@
-# Layers 1.2 for Windows 11
+# Layers 1.3 for Windows 11
 
 [English README](../README.md) · [Русский README](README.ru.md)
 
@@ -13,6 +13,24 @@ Layers is a native Windows 11 shell based on [Smooth](https://github.com/fursone
 Open **Settings → Overview** to see current values and jump to bar size, appearance, quick settings, displays, startup or shortcuts. Press **Ctrl + F** to search across sections. Each result shows its location. Press **Enter** to open the first match.
 
 **Overview → Run setup** starts the six-step wizard. Choose a language and theme, preview a bar size for each display, select a resource mode, optionally sign in to Yandex Music and choose Windows integration. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Capsules**. Upgrading preserves existing choices.
+
+## Move music away from the bar
+
+Select a display in **Settings → Bar → Capsules → Pill position**. **Top centre** reserves space below a top bar. With **Floating**, drag a free part of the pill with the middle mouse button. Release to save or press Esc to cancel. Right-click a separate pill to reset its position or return it to the bar. Its place in the row is remembered.
+
+Choose **Always**, **On events** or **At the edge**. With the last option, pause at the centre of the top edge for a quarter of a second. The pill stays while you use it. Volume feedback temporarily takes priority over a timer. An open player stays open.
+
+## Customize Win+A
+
+In **Quick settings → Menu layout → Quick settings style**, choose **Classic**, **Compact view** or **Tiles**. Drag a vertical slider up to raise the value. Brightness requires support on this display. Battery levels come from connected Bluetooth devices that report them. Use **More** for extra actions and the pencil to edit the menu.
+
+In **Quick settings → Quick actions**, turn on **Edit tiles** and drag an action in the preview. Esc cancels the drag. The up and down buttons also work with Tab and Enter. Tiles can span one or two of the four columns. The other views remember these widths. Add shortcuts to enabled mods under **Mod shortcuts**. Turning a mod off hides its shortcut until you turn it back on.
+
+The first change on a display copies shared settings. **Use shared settings** removes that display's overrides for both the bar and Win+A. **Reset entire menu** also removes shortcuts for the selected layout. For the 1.2 layout, just select **In bar** and **Classic**. Both are the defaults when upgrading from 1.2.
+
+## Try a style on all displays
+
+Choose **Appearance → Style** and select **Original**, **Crystal**, **Frost** or **Focus**. The preview respects Windows transparency, motion preferences and the current resource mode. **Cancel**, Esc or closing settings discards the preview. **Apply** changes glass and motion parameters on all displays. **Show again** restores the previous style during this session until you edit those parameters manually. Your layout, font, theme, scale and resource mode stay as you set them. **Original** restores the standard 1.2 glass.
 
 ## Choose a resource mode
 

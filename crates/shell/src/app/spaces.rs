@@ -34,15 +34,21 @@ impl App {
         }
         self.windows();
         let displays = displays();
-        let windows = self.st.wins.iter().filter_map(|w| {
-            let app = self.st.owner.get(&w.hwnd)?.clone();
-            if self.st.app(&app).is_none() && !app.contains(":\\") {
-                return None;
-            }
-            let (_, key, work) = displays.iter().find(|(id, _, _)| *id == w.monitor)?;
-            let (seen, maximized) = wins::position(w.hwnd)?;
-            Some(Stand::from_window(app, key.clone(), seen, *work, maximized))
-        }).take(64).collect::<Vec<_>>();
+        let windows = self
+            .st
+            .wins
+            .iter()
+            .filter_map(|w| {
+                let app = self.st.owner.get(&w.hwnd)?.clone();
+                if self.st.app(&app).is_none() && !app.contains(":\\") {
+                    return None;
+                }
+                let (_, key, work) = displays.iter().find(|(id, _, _)| *id == w.monitor)?;
+                let (seen, maximized) = wins::position(w.hwnd)?;
+                Some(Stand::from_window(app, key.clone(), seen, *work, maximized))
+            })
+            .take(64)
+            .collect::<Vec<_>>();
         if windows.is_empty() {
             self.say(tr("No windows to save"), "");
             return;
@@ -91,9 +97,7 @@ impl App {
         }
         // A second workspace may want an app already being started by the first.
         let previous = self.space_restore.take();
-        let launch: Vec<_> = remaining.iter().filter(|stand| {
-            !previous.as_ref().is_some_and(|r| r.remaining.iter().any(|s| s.app == stand.app))
-        }).map(|stand| stand.app.clone()).collect();
+        let launch: Vec<_> = remaining.iter().filter(|stand| !previous.as_ref().is_some_and(|r| r.remaining.iter().any(|s| s.app == stand.app))).map(|stand| stand.app.clone()).collect();
         self.space_restore = Some(Restore { name: space.name, known, remaining, until: Instant::now() + Duration::from_secs(20) });
         self.later(Tick::Space, 300);
         if !launch.is_empty() {

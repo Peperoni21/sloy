@@ -12,7 +12,7 @@
   <a href="docs/MODS.en.md"><img src="docs/images/api-en.png" alt="Build a mod" height="46"></a>
 </p>
 
-# Layers 1.2
+# Layers 1.3
 
 **Layers replaces the Windows 11 taskbar.** Hover over an app to see its windows, click the album cover to control playback, or drag a screenshot from the bar into a chat. Arrange the controls on each display and add your own with JavaScript mods.
 
@@ -28,6 +28,12 @@
 
 > [!TIP]
 > Want to try Layers alongside the Windows taskbar first? Open PowerShell in the extracted folder and run `.\layers.exe --try`. Windows keeps its shortcuts in this mode. To bring back a hidden Windows taskbar, run `.\layers.exe --restore`.
+
+## Arrange your desktop
+
+Open **Settings → Bar → Capsules** to put the pill at the top or drag it with the middle mouse button. In **Quick settings → Menu layout**, choose how Win+A opens on this display. **Quick actions** lets you move actions in the preview and add mod shortcuts. Try four glass styles in **Appearance → Style**. Press Esc to discard a preview.
+
+To restore the 1.2 layout, choose **In bar** and **Classic**. Select **Original → Apply** for the stock glass or **Show again** to undo the last applied style. Upgrading keeps your choices.
 
 ## All features
 

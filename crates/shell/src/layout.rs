@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::{bar, home, settings};
 use smooth_compose::painter::Shared;
-use smooth_core::config::{BarPart, BarSize, Edge, Hide, Island};
+use smooth_core::config::{BarPart, BarSize, Edge, Hide, Island, PillLayout, PillPlacement};
 use smooth_core::layout::{fit_apps, Item, Placed};
 use smooth_core::{rect, Rect};
 
@@ -44,6 +44,87 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 }
 
 pub fn islands_in_order(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, order: &[Island], unchanged: impl Fn(Island) -> Option<f32>) -> Vec<(Island, Rect)> {
+    let cfg = &st.bar_on(ctx.monitor).pill;
+    if cfg.placement == PillPlacement::Bar {
+        return row(st, sh, ctx, grown, order, unchanged);
+    }
+    let mut places = row(st, sh, ctx, grown.filter(|(i, _)| *i != Island::Pill), order, &unchanged);
+    if st.bar_island(ctx.monitor, Island::Pill) {
+        let bounds = pill_bounds(st, *ctx);
+        let size = unchanged(Island::Pill).map(|w| (w, resting_pill_height(st, ctx.monitor))).unwrap_or_else(|| bar::size(st, sh, *ctx, Island::Pill));
+        let rest = detached_pill_rect(bounds, size, cfg);
+        let target = match grown {
+            Some((Island::Pill, size)) => pill_panel(bounds, rest, size, false),
+            _ => rest,
+        };
+        // An expanded island on a narrow top row can cover the separate pill.
+        // Leave the entire area to the panel, including hit testing, until it folds.
+        let covered = grown.is_some_and(|(owner, _)| {
+            owner != Island::Pill && places.iter().any(|&(i, r)| i == owner && r.x < target.right() && target.x < r.right() && r.y < target.bottom() && target.y < r.bottom())
+        });
+        if target.w > 0. && !covered {
+            places.push((Island::Pill, target));
+        }
+    }
+    places
+}
+
+pub fn quick_height(st: &State, ctx: Ctx, width: f32) -> f32 {
+    let available = if st.cfg.bar.floating_panels { popover(st, ctx, Rect::default(), (width, ctx.h)).h } else { ctx.h - 24. };
+    let bar = st.bar_on(ctx.monitor);
+    if bar.edge == Edge::Bottom && bar.pill.placement == PillPlacement::Top && st.detached_pill(ctx.monitor) {
+        let space = resting_pill_height(st, ctx.monitor) + GAP;
+        (available - space).max(180.).min(available)
+    } else {
+        available
+    }
+}
+
+pub fn pill_bounds(st: &State, ctx: Ctx) -> Rect {
+    let inset = row_depth(st, ctx.monitor) + GAP;
+    let top = if st.bar_on(ctx.monitor).edge == Edge::Top { inset } else { MARGIN };
+    rect(MARGIN, top, (ctx.w - 2. * MARGIN).max(1.), (ctx.h - MARGIN - inset).max(1.))
+}
+
+pub fn detached_pill_rect(bounds: Rect, size: (f32, f32), cfg: &PillLayout) -> Rect {
+    let (w, h) = (size.0.min(bounds.w), size.1.min(bounds.h));
+    let (x, y) = if cfg.placement == PillPlacement::Top { (0.5, 0.) } else { (cfg.x, cfg.y) };
+    rect(bounds.x + (bounds.w - w) * x, bounds.y + (bounds.h - h) * y, w, h)
+}
+
+/// The position is stored relative to the available travel. Within a session,
+/// keep the centre stable while a short event replaces a wider track or vice versa.
+#[derive(Default)]
+pub struct PillAnchor(Option<(PillLayout, Rect, Rect)>);
+
+impl PillAnchor {
+    pub fn place(&mut self, cfg: PillLayout, bounds: Rect, rest: Rect) -> Rect {
+        if cfg.placement != PillPlacement::Floating {
+            self.0 = None;
+            return rest;
+        }
+        let anchor = self.0.get_or_insert((cfg, bounds, rest));
+        if (anchor.0, anchor.1) != (cfg, bounds) {
+            *anchor = (cfg, bounds, rest);
+        }
+        let x = (anchor.2.cx() - rest.w / 2.).clamp(bounds.x, (bounds.right() - rest.w).max(bounds.x));
+        let y = (anchor.2.cy() - rest.h / 2.).clamp(bounds.y, (bounds.bottom() - rest.h).max(bounds.y));
+        rect(x, y, rest.w, rest.h)
+    }
+}
+
+pub fn pill_panel(b: Rect, from: Rect, size: (f32, f32), float: bool) -> Rect {
+    let down = from.cy() <= b.cy();
+    let w = size.0.min(b.w);
+    let offset = if float { from.h + GAP } else { 0. };
+    let anchor = if down { from.y + offset } else { from.bottom() - offset };
+    let room = if down { b.bottom() - anchor } else { anchor - b.y };
+    let h = size.1.min(room.max(180.).min(b.h));
+    let y = if down { anchor } else { anchor - h };
+    rect((from.cx() - w / 2.).clamp(b.x, (b.right() - w).max(b.x)), y.clamp(b.y, (b.bottom() - h).max(b.y)), w, h)
+}
+
+fn row(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, order: &[Island], unchanged: impl Fn(Island) -> Option<f32>) -> Vec<(Island, Rect)> {
     let monitor = ctx.monitor;
     let style = st.bar_on(monitor);
     let slot = bar::slot(style);
@@ -59,6 +140,7 @@ pub fn islands_in_order(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(I
     // not the total width of the row: changing a clock or a meter must not move Start.
     let mut items: Vec<_> = order
         .iter()
+        .filter(|&&kind| kind != Island::Pill || style.pill.placement == PillPlacement::Bar)
         .filter(|&&kind| kind == Island::Apps || st.bar_island(monitor, kind))
         .map(|&kind| {
             let w = match grown {
@@ -191,7 +273,10 @@ pub fn detached(st: &State, ctx: Ctx, current: Rect, others: impl Iterator<Item 
     let lift = if bottom { (r.y - MARGIN).min(12.) } else { (ctx.h - MARGIN - r.bottom()).min(12.) };
     r.y += if bottom { -lift } else { lift };
     let fits = |p: &Rect| {
-        p.x >= MARGIN && p.right() <= ctx.w - MARGIN && p.y >= MARGIN && p.bottom() <= ctx.h - MARGIN
+        p.x >= MARGIN
+            && p.right() <= ctx.w - MARGIN
+            && p.y >= MARGIN
+            && p.bottom() <= ctx.h - MARGIN
             && others.clone().all(|o| p.right() + GAP <= o.x || p.x >= o.right() + GAP || p.bottom() + GAP <= o.y || p.y >= o.bottom() + GAP)
     };
     if fits(&r) {
@@ -199,9 +284,7 @@ pub fn detached(st: &State, ctx: Ctx, current: Rect, others: impl Iterator<Item 
     }
     let xs = std::iter::once(r.x).chain(others.clone().flat_map(|o| [o.x - GAP - r.w, o.right() + GAP]));
     let ys = std::iter::once(r.y).chain(others.clone().map(|o| if bottom { o.y - GAP - r.h } else { o.bottom() + GAP }));
-    xs.flat_map(|x| ys.clone().map(move |y| Rect { x, y, ..r }))
-        .filter(fits)
-        .min_by(|a, b| (a.x - r.x).hypot(a.y - r.y).total_cmp(&(b.x - r.x).hypot(b.y - r.y)))
+    xs.flat_map(|x| ys.clone().map(move |y| Rect { x, y, ..r })).filter(fits).min_by(|a, b| (a.x - r.x).hypot(a.y - r.y).total_cmp(&(b.x - r.x).hypot(b.y - r.y)))
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
@@ -261,6 +344,63 @@ mod tests {
     use super::*;
     use crate::views::quick;
     use smooth_compose::Gfx;
+    #[test]
+    fn v13_anchor_row() {
+        let sh = shared();
+        for scale in [1., 1.5, 2.] {
+            for &edge in Edge::ALL {
+                let (mut ctx, mut st) = screen(1080. / scale, 1920. / scale);
+                st.cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+                st.cfg.bar.edge = edge;
+                let original = islands(&st, &sh, &mut ctx, None);
+                let order = st.cfg.bar.order.clone();
+                st.cfg.bar.pill.placement = PillPlacement::Top;
+                let list = islands(&st, &sh, &mut ctx, None);
+                assert_eq!(list.iter().filter(|p| p.0 == Island::Pill).count(), 1);
+                let r = list.iter().find(|p| p.0 == Island::Pill).unwrap().1;
+                assert_eq!(r.cx(), ctx.w / 2.);
+                assert_eq!(r.y, if edge == Edge::Top { row_depth(&st, 0) + GAP } else { MARGIN });
+                let expanded = islands(&st, &sh, &mut ctx, Some((Island::Pill, (600., 800.))));
+                let row = |v: Vec<(Island, Rect)>| v.into_iter().filter(|p| p.0 != Island::Pill).collect::<Vec<_>>();
+                assert_eq!(row(expanded), row(list));
+                st.cfg.bar.pill.placement = PillPlacement::Bar;
+                assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+                assert_eq!(st.cfg.bar.order, order);
+            }
+        }
+    }
+
+    #[test]
+    fn v13_quick_short_screen() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(640., 360.);
+        st.cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        st.cfg.bar.pill.placement = PillPlacement::Top;
+        st.cfg.bar.quick.layout = smooth_core::config::QuickStyle::Glass;
+        st.more_quick = true;
+        for floating in [false, true] {
+            st.cfg.bar.floating_panels = floating;
+            let size = crate::views::quick::size(&st, ctx, crate::state::Quick::Main);
+            let places = islands(&st, &sh, &mut ctx, (!floating).then_some((Island::Status, size)));
+            let at = |i| places.iter().find(|p| p.0 == i).unwrap().1;
+            let status = at(Island::Status);
+            let menu = if floating { popover(&st, ctx, status, size) } else { status };
+            assert!(menu.y >= at(Island::Pill).bottom() + GAP - 0.01, "{menu:?} {:?}", at(Island::Pill));
+            assert!(menu.h >= 200.);
+        }
+    }
+
+    #[test]
+    fn v13_anchor_bounds() {
+        let cfg = PillLayout { placement: PillPlacement::Floating, x: 1., y: 1., ..Default::default() };
+        for k in [1., 1.5, 2.] {
+            let b = rect(-1920. / k, -1080. / k, 900. / k, 1400. / k);
+            let r = detached_pill_rect(b, (193., 44.), &cfg);
+            assert!((r.right() - b.right()).abs() < 0.001 && (r.bottom() - b.bottom()).abs() < 0.001);
+            assert_eq!(detached_pill_rect(b, (3000., 3000.), &cfg), b);
+        }
+    }
+
     #[test]
     fn appearance_group_fits_without_crossing_the_bar_or_shrinking_the_controls() {
         for edge in [Edge::Top, Edge::Bottom] {

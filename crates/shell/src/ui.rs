@@ -122,6 +122,7 @@ pub struct Spot {
     pub glow: Option<f32>,
     /// A slider's value.
     pub value: f32,
+    pub axis: Axis,
     /// Shown in a bubble while hovering.
     pub tip: Option<String>,
     /// Can be dragged along the bar.
@@ -255,6 +256,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             role: Role::Button,
             glow: Some(glow),
             value: 0.0,
+            axis: Axis::Horizontal,
             tip: None,
             drag: None,
             take: None,

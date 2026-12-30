@@ -36,6 +36,7 @@ struct Scene {
     scale: f32,
     general: General,
     look: Look,
+    appearance_preset: Option<smooth_core::appearance::AppearancePreset>,
     bar: Bar,
     order: Option<Vec<String>>,
     apps: Option<Vec<App>>,
@@ -64,6 +65,7 @@ impl Default for Scene {
             scale: 1.0,
             general: General::default(),
             look: Look::default(),
+            appearance_preset: None,
             bar: Bar::default(),
             order: None,
             apps: None,
@@ -381,7 +383,7 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(gfx: &Gfx, scene: Scene, assets: &mut Assets, first: u32) -> Result<Self> {
+    fn new(gfx: &Gfx, scene: Scene, assets: &mut Assets, first: u32, anchor: &mut layout::PillAnchor) -> Result<Self> {
         let scale = scene.scale * scene.general.size.factor();
         let (w, h) = (scene.width as f32 / scale, scene.height as f32 / scale);
         if !(0.5..=4.0).contains(&scene.scale) || w < 640. || h < 360. || scene.width > 8192 || scene.height > 8192 || scene.width * scene.height > 34_000_000 {
@@ -393,6 +395,9 @@ impl Desktop {
         let mut st = sample(true, None, None);
         st.cfg.general = scene.general.clone();
         st.cfg.look = scene.look.clone();
+        if let Some(preset) = scene.appearance_preset {
+            preset.apply_to(&mut st.cfg.look);
+        }
         st.cfg.bar = scene.bar.clone();
         st.cfg.repair();
         st.cfg.look.refract_windows = false;
@@ -475,7 +480,12 @@ impl Desktop {
         if !matches!(scene.pill.as_str(), "music" | "idle" | "code" | "toast" | "timer" | "volume" | "next" | "agent" | "agents") {
             return Err(invalid(format!("Unknown pill: {}", scene.pill)));
         }
+        // An explicit session continues underneath a transient pill event.
+        let session = if scene.track.is_some() && matches!(scene.pill.as_str(), "volume" | "timer" | "code" | "toast") { st.track.take() } else { None };
         pick(&mut st, &format!("pill-{}", scene.pill));
+        if session.is_some() {
+            st.track = session;
+        }
         let expiry = std::time::Instant::now() + Duration::from_secs(86400);
         if let Some(code) = &mut st.code {
             code.until = expiry;
@@ -488,7 +498,7 @@ impl Desktop {
         }
         let panel = panel(&mut st, &scene.panel)?;
         let mut ctx = Ctx { apps: 0, monitor: 1, w, h };
-        let panes = arrange(gfx, &st, &mut ctx, panel)?;
+        let panes = arrange(gfx, &st, &mut ctx, panel, anchor)?;
         let timer_start = st.timer.as_ref().map(|t| t.left());
         Ok(Self { st, ctx, motion, panes, thumbs, scene, first, elapsed: 0., track_start: first, timer_start })
     }
@@ -508,15 +518,37 @@ struct Pane {
     origin: Rect,
 }
 
-fn arrange(gfx: &Gfx, st: &State, ctx: &mut Ctx, panel: Option<What>) -> Result<Vec<Pane>> {
-    let rest = layout::islands(st, &gfx.shared, ctx, None);
+fn arrange(gfx: &Gfx, st: &State, ctx: &mut Ctx, panel: Option<What>, anchor: &mut layout::PillAnchor) -> Result<Vec<Pane>> {
+    let mut rest = layout::islands(st, &gfx.shared, ctx, None);
+    let bounds = layout::pill_bounds(st, *ctx);
+    if let Some((_, r)) = rest.iter_mut().find(|p| p.0 == Island::Pill) {
+        *r = anchor.place(st.bar_on(ctx.monitor).pill, bounds, *r);
+    }
     let at = |i| rest.iter().find(|(kind, _)| *kind == i).map(|p| p.1);
     let size = panel.as_ref().map(|what| views::size(st, &gfx.shared, *ctx, what));
     let grown = panel.as_ref().and_then(|what| overlay::grows_from(st, ctx.monitor, what)).filter(|&i| at(i).is_some());
-    let row = if let Some(i) = grown { layout::islands(st, &gfx.shared, ctx, Some((i, size.unwrap()))) } else { rest.clone() };
+    let mut row = if let Some(i) = grown { layout::islands(st, &gfx.shared, ctx, Some((i, size.unwrap()))) } else { rest.clone() };
+    if st.detached_pill(ctx.monitor) {
+        if let Some((_, r)) = row.iter_mut().find(|p| p.0 == Island::Pill) {
+            let from = at(Island::Pill).unwrap_or(*r);
+            *r = if grown == Some(Island::Pill) { layout::pill_panel(bounds, from, size.unwrap(), false) } else { from };
+        }
+    }
     let target = grown.and_then(|i| row.iter().find(|p| p.0 == i).map(|p| p.1));
     let mut panes = Vec::new();
     for (i, target) in row {
+        if i == Island::Pill && st.detached_pill(ctx.monitor) && !panel.as_ref().is_some_and(|w| overlay::pill_panel(st, ctx.monitor, w)) {
+            use smooth_core::config::PillVisibility;
+            let visible = matches!(st.pill(ctx.monitor), Pill::Volume | Pill::Code | Pill::Toast | Pill::Shot)
+                || match st.bar_on(ctx.monitor).pill.visibility {
+                    PillVisibility::Always => true,
+                    PillVisibility::Events => st.pill_active(ctx.monitor),
+                    PillVisibility::Edge => false,
+                };
+            if !visible {
+                continue;
+            }
+        }
         if Some(i) != grown {
             panes.push(Pane { what: What::Island(i), owner: Some(i), target, origin: target });
         }
@@ -528,6 +560,7 @@ fn arrange(gfx: &Gfx, st: &State, ctx: &mut Ctx, panel: Option<What>) -> Result<
         }
     } else if let (Some(what), Some(size)) = (panel, size) {
         let anchor = match &what {
+            w if overlay::pill_panel(st, ctx.monitor, w) => Some(Island::Pill),
             What::Widget(i) => Some(*i),
             What::Weather => Some(Island::Status),
             What::Start | What::Windows(_) => Some(Island::Apps),
@@ -541,7 +574,8 @@ fn arrange(gfx: &Gfx, st: &State, ctx: &mut Ctx, panel: Option<What>) -> Result<
         let origin = if grown.is_some() {
             from
         } else {
-            let y = if st.bar_on(ctx.monitor).edge == Edge::Top { target.y } else { target.bottom() - 30. };
+            let above = if overlay::pill_panel(st, ctx.monitor, &what) { target.cy() < from.cy() } else { st.bar_on(ctx.monitor).edge == Edge::Bottom };
+            let y = if above { target.bottom() - 30. } else { target.y };
             rect(target.cx() - 40., y, 80., 30.)
         };
         panes.push(Pane { what, owner: grown, target, origin });
@@ -628,6 +662,12 @@ impl Desktop {
                 let strain = smooth_motion::GlassInertia::strain(elapsed / timing.duration.as_secs_f32());
                 let anchor = if overlay::in_the_middle(&pane.what) {
                     0.5
+                } else if overlay::pill_panel(st, self.ctx.monitor, &pane.what) {
+                    if pane.target.cy() < pane.origin.cy() {
+                        1.
+                    } else {
+                        0.
+                    }
                 } else if st.bar_on(self.ctx.monitor).edge == Edge::Bottom {
                     1.
                 } else {
@@ -744,7 +784,8 @@ fn render(gfx: &Gfx, root: &Path, dir: &Path, mut input: Value, number: &mut u32
     }
     let mut assets = Assets { root, images: HashMap::new() };
     let mut changes = changes.into_iter().peekable();
-    let mut desktop = Desktop::new(gfx, serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?, &mut assets, 0)?;
+    let mut anchor = layout::PillAnchor::default();
+    let mut desktop = Desktop::new(gfx, serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?, &mut assets, 0, &mut anchor)?;
     let mut start = (0, desktop.scene.pointer);
     let mut pointers = pointers.into_iter().peekable();
     let mut previous = None;
@@ -757,7 +798,7 @@ fn render(gfx: &Gfx, root: &Path, dir: &Path, mut input: Value, number: &mut u32
             if (scene.width, scene.height) != (desktop.scene.width, desktop.scene.height) {
                 return Err(invalid("Frame dimensions must stay constant"));
             }
-            let mut next = Desktop::new(gfx, scene, &mut assets, frame)?;
+            let mut next = Desktop::new(gfx, scene, &mut assets, frame, &mut anchor)?;
             if !track_changed {
                 next.track_start = desktop.track_start;
             }

@@ -68,9 +68,10 @@ pub fn audio_session(app: &str, programs: &[String], exes: &[&str]) -> Option<us
             }
         }
     }
-    let mut hits = exes.iter().enumerate().filter(|(_, exe)| {
-        !exe.is_empty() && paths.clone().any(|p| p.rsplit('\\').next().unwrap_or_default().eq_ignore_ascii_case(exe.rsplit('\\').next().unwrap_or_default()))
-    });
+    let mut hits = exes
+        .iter()
+        .enumerate()
+        .filter(|(_, exe)| !exe.is_empty() && paths.clone().any(|p| p.rsplit('\\').next().unwrap_or_default().eq_ignore_ascii_case(exe.rsplit('\\').next().unwrap_or_default())));
     let first = hits.next()?;
     hits.all(|(_, exe)| exe.eq_ignore_ascii_case(first.1)).then_some(first.0)
 }

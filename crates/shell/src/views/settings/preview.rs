@@ -59,6 +59,12 @@ fn heading(ui: &Ui, a: &mut Rect, title: &str, value: &str) {
 }
 
 fn target(ui: &mut Ui, item: QuickItem, r: Rect) {
+    if let (QuickItem::Action(tile), Some((dest, after))) = (item, ui.st.tile_drop) {
+        if tile == dest {
+            let x = if after { r.right() } else { r.x };
+            ui.p.fill(rect(x - 1.5, r.y, 3., r.h), 1.5, ui.c.accent);
+        }
+    }
     ui.out.previews.push((PreviewTarget::Quick(item), r));
     let label = format!("{} · {}", tr("Remove from quick settings"), quick::item_info(item).1);
     let s = ui.spot(r, &label, 11., Act::HideQuick(item));
@@ -66,155 +72,102 @@ fn target(ui: &mut Ui, item: QuickItem, r: Rect) {
 }
 
 fn quick_panel(ui: &mut Ui, mut a: Rect) {
-    let (q, c) = (&ui.st.edited_bar().quick, ui.c);
     if a.h < 286. {
         compact_quick(ui, a.cut_top(a.h.min(122.)));
         return;
     }
+    let q = &ui.st.edited_bar().quick;
     heading(ui, &mut a, tr("Menu preview"), &format!("{:.0} px", q.width));
-    let hint = tr("Click an item in the preview to hide it.");
-    let hint_height = ui.p.shared().measure(hint, 12.5, 400, Some(a.w - 8.)).1 + 18.;
-    let roomy = a.h - hint_height >= 360.;
-    let connections = [QuickItem::Network, QuickItem::Bluetooth].into_iter().filter(|&i| q.shows(i)).collect::<Vec<_>>();
-    let sliders = [QuickItem::Brightness, QuickItem::Volume].into_iter().filter(|&i| q.shows(i)).collect::<Vec<_>>();
-    let tiles: Vec<_> = q.tiles().collect();
-    let rows = tiles.len().div_ceil(QuickLayout::COLUMNS);
-    let empty = connections.is_empty() && sliders.is_empty() && tiles.is_empty() && !q.tray;
-    // Keep the mock-up legible even at the smallest configured menu width.
-    let width = a.w - (BarSize::Quick.range().1 - q.width) * 0.16;
-    let height = 62.
-        + if connections.is_empty() { 0. } else { 58. }
-        + 36. * sliders.len() as f32
-        + 87. * rows as f32
-        + if q.tray {
-            44.
-        } else if empty {
-            65.
-        } else {
-            0.
-        };
-    let k = ((a.h - hint_height) / height).min(1.);
-    let r = a.cut_top(height * k).center(width, height * k);
-    panel(ui, r);
-    let mut area = r.inset(12., 12. * k);
-    if !connections.is_empty() {
-        let row = area.cut_top(52. * k);
-        for (&item, tile) in connections.iter().zip(row.columns(connections.len(), 7.)) {
-            let (glyph, name) = quick::item_info(item);
-            let label = if item == QuickItem::Network && ui.st.net.wireless { "Wi-Fi" } else { name };
-            ui.tile(tile, 13., c.accent.alpha(if c.dark { 0.15 } else { 0.12 }));
-            let mut inside = tile.inset(8., 0.);
-            let size = (tile.h - 6.).min(28.);
-            let icon = inside.cut_left(size).center(size, size);
-            ui.p.fill(icon, size / 2., c.accent);
-            ui.p.icon(glyph, icon, 14., c.on_accent);
-            inside.cut_left(6.);
-            if inside.w > 77. {
-                ui.p.icon(g::RIGHT, inside.cut_right(13.), 9., c.dim);
-            }
-            ui.text(label, inside, 11.5, 600, c.text);
-            target(ui, item, tile);
-        }
-        area.cut_top(6. * k);
-    }
-    for &item in &sliders {
-        let row = area.cut_top(36. * k);
-        let mut a = row.inset(4., 0.);
-        let (glyph, _) = quick::item_info(item);
-        let level = if item == QuickItem::Brightness {
-            let monitor = edited_context(ui).monitor;
-            ui.st.screens.iter().find(|s| s.monitor == monitor).map_or(0.65, |s| s.level)
-        } else if ui.st.sound.muted {
-            0.
-        } else {
-            ui.st.sound.volume
-        };
-        ui.p.icon(glyph, a.cut_left(21.), 15., c.text);
-        ui.right(&percent(level), a.cut_right(42.), 11.5, 540, c.text);
-        let line = a.inset(8., 0.).center(a.w - 16., 5.);
-        ui.p.fill(line, 3., c.track);
-        let fill = rect(line.x, line.y, line.w * level, line.h);
-        ui.p.fill(fill, 3., c.accent);
-        ui.p.circle(fill.right(), line.cy(), 6., c.accent);
-        ui.p.circle(fill.right(), line.cy(), 3., c.on_accent);
-        target(ui, item, row);
-    }
-    for (i, row) in tiles.chunks(QuickLayout::COLUMNS).enumerate() {
-        let mut group = area.cut_top(87. * k);
-        let title = if i == 0 { tr("Visible immediately") } else { tr("Under More") };
-        ui.text(title, group.cut_top(25. * k).inset(2., 0.), 11.5, 600, c.dim);
-        for (&tile, cell) in row.iter().zip(group.inset(0., 2. * k).columns(row.len(), 5.)) {
-            let (glyph, name) = quick::tile_info(tile);
-            ui.tile(cell, 12., if i == 0 { c.accent.alpha(0.16) } else { c.card });
-            if roomy && cell.h >= 45. {
-                let longest = name.split_whitespace().map(|word| ui.p.measure(word, 11., 520)).fold(1., f32::max);
-                let font = (11. * (cell.w - 6.) / longest).clamp(8., 11.);
-                let mut inside = cell.inset(2., 2.);
-                let text = inside.cut_bottom(if ui.p.measure(name, font, 520) > inside.w { 29. } else { 20. });
-                ui.p.icon(glyph, inside, 16., c.text);
-                ui.p.text(name, text, smooth_compose::TextStyle { size: font, weight: 520, align: smooth_compose::Align::Center, color: c.text, wrap: true });
-            } else {
-                ui.p.icon(glyph, cell, 16., c.text);
-            }
-            target(ui, QuickItem::Action(tile), cell);
-        }
-    }
-    if q.tray {
-        let row = area.cut_top(44. * k);
-        let mut a = row.inset(6., 0.);
-        for g in [g::SHIELD, g::GLOBE, g::APPS] {
-            ui.p.icon(g, a.cut_right(26.), 14., c.dim);
-        }
-        ui.text(tr("In the background"), a, 12., 580, c.text);
-        target(ui, QuickItem::Tray, row);
-    } else if empty {
-        ui.center(tr("No controls selected"), area.cut_top(65. * k), 13., 540, c.dim);
-    }
-    ui.p.fill(area.cut_top(1.), 0., c.line);
-    let mut foot = area.inset(4., 0.);
-    ui.p.icon(g::BATTERY[7], foot.cut_left(25.), 17., c.dim);
-    for glyph in [g::POWER, g::SETTINGS, g::LOCK, g::EDIT] {
-        ui.p.icon(glyph, foot.cut_right(27.), 13., c.dim);
-    }
-    if rows > 1 {
-        ui.p.icon(g::MORE, foot, 17., c.text);
-    }
-    if !empty {
-        ui.para(hint, a.cut_top(hint_height).inset(4., 8.), 12.5, c.dim);
-    }
-    if a.h >= 46. {
-        ui.para(tr("Right-click an item in the panel to hide it."), a.inset(4., 2.), 12.5, c.dim);
-    }
+    let hint = if ui.st.edit_tiles { tr("Drag an action in the preview or use the arrows.") } else { tr("Click an item in the preview to hide it.") };
+    let text = a.cut_bottom(ui.p.shared().measure(hint, 12.5, 400, Some(a.w - 8.)).1 + 18.);
+    ui.para(hint, text.inset(4., 8.), 12.5, ui.c.dim);
+    preview_grid(ui, a, false);
 }
 
-// A fixed strip keeps the editor useful on a narrow or short screen.
 fn compact_quick(ui: &mut Ui, r: Rect) {
+    preview_grid(ui, r, true);
+}
+
+fn preview_grid(ui: &mut Ui, r: Rect, short: bool) {
+    use quick::layout::{self, Cell};
     let q = &ui.st.edited_bar().quick;
-    panel(ui, r);
-    let controls = QuickItem::CONTROLS.into_iter().filter(|i| q.shows(*i)).collect::<Vec<_>>();
-    let actions = q.tiles().map(QuickItem::Action).collect::<Vec<_>>();
-    let (first, more) = actions.split_at(actions.len().min(QuickLayout::COLUMNS));
-    let groups = [(tr("Visible controls"), controls.as_slice()), (tr("Visible immediately"), first), (tr("Under More"), more)];
-    let count = groups.iter().filter(|(_, row)| !row.is_empty()).count();
-    if count == 0 {
-        ui.center(tr("No controls selected"), r, 12., 500, ui.c.dim);
+    let ctx = edited_context(ui);
+    let mut content = quick::content(ui.st, ctx);
+    content.mixer = None;
+    content.tray = usize::from(q.tray && !ui.st.tray.is_empty());
+    let mods = q.mod_ids.iter().filter_map(|id| ui.st.mods.find(id).filter(|m| m.active)).collect::<Vec<_>>();
+    content.mods = mods.len();
+    let w = q.width - 40.;
+    let mut plan = layout::plan(rect(0., 0., w, 1000.), q, true, content);
+    let c = ui.c;
+    let width = if short { r.w } else { r.w - (560. - q.width) * 0.15 };
+    let h = if short { r.h } else { r.h.min((plan.total + 64.) * (width / w) + 22.) };
+    let frame = rect(r.cx() - width / 2., r.y, width, h);
+    panel(ui, frame);
+    let mut a = frame.inset(10., 7.);
+    if !short {
+        let mut foot = a.cut_bottom(32.);
+        ui.p.fill(foot.cut_top(1.), 0., c.line);
+        ui.p.icon(g::BATTERY[7], foot.cut_left(28.), 16., c.dim);
+        for glyph in [g::POWER, g::SETTINGS, g::LOCK, g::EDIT] {
+            ui.p.icon(glyph, foot.cut_right(26.), 13., c.dim);
+        }
+        if plan.more {
+            ui.p.icon(g::MORE, foot, 16., c.text);
+        }
+        a.cut_bottom(5.);
+    }
+    if plan.cells.is_empty() {
+        ui.center(tr("No controls selected"), a, 12., 550, c.dim);
         return;
     }
-    let stacked = r.w < 400. && r.h >= 102.;
-    let mut a = r.inset(9., 7.);
-    let pitch = if stacked { a.h / count as f32 } else { a.w / count as f32 };
-    for (title, items) in groups.into_iter().filter(|(_, row)| !row.is_empty()) {
-        let mut row = if stacked { a.cut_top(pitch) } else { a.cut_left(pitch).inset(3., 0.) };
-        if stacked {
-            ui.text(title, row.cut_left(106.), 11., 550, ui.c.dim);
-        } else if row.h > 48. && row.w > 92. {
-            ui.center(title, row.cut_top(24.), 11., 550, ui.c.dim);
+    // A one-row strip on short screens keeps each editable control reachable.
+    // Preserve the order and filtering of the full plan, omit read-only cards.
+    if short && a.h < 88. {
+        plan.cells.retain(|(cell, _)| matches!(cell, Cell::Item(_)));
+        let step = w / plan.cells.len().max(1) as f32;
+        plan.total = a.h;
+        for (i, (_, b)) in plan.cells.iter_mut().enumerate() {
+            *b = rect(i as f32 * step, 0., (step - 3.).max(1.), a.h);
         }
-        for (&item, cell) in items.iter().zip(row.columns(items.len(), 3.)) {
-            let cell = cell.center(cell.w, cell.h.min(44.) - 2.);
-            ui.tile(cell, 9., ui.c.card);
-            ui.p.icon(quick::item_info(item).0, cell, 14., ui.c.text);
-            target(ui, item, cell);
+    }
+    let sx = a.w / w;
+    let sy = (a.h / plan.total.max(1.)).min(1.05);
+    for &(cell, b) in &plan.cells {
+        let mut r = rect(a.x + b.x * sx, a.y + b.y * sy, b.w * sx, b.h * sy);
+        if matches!(cell, Cell::Item(QuickItem::Volume | QuickItem::Brightness | QuickItem::Tray)) {
+            r = r.inset(0., (r.h * 0.08).min(3.));
+        }
+        let (glyph, label) = match cell {
+            Cell::Item(item) => quick::item_info(item),
+            Cell::Charge => (g::BATTERY[7], tr("Device battery")),
+            Cell::Player => (g::PLAY, tr("Mini player")),
+            Cell::Mods => (g::APPS, tr("Mods")),
+            Cell::Mod(i) => (g::APPS, mods[i].package.spec.name.as_str()),
+            Cell::Mixer => continue,
+        };
+        let radius = (r.h / 2.).min(12.);
+        ui.tile(r, radius, c.card);
+        let icon = 14f32.min(r.h * 0.82).min(r.w * 0.85);
+        if (q.layout == QuickStyle::Glass || r.w > 75.) && matches!(cell, Cell::Item(QuickItem::Brightness | QuickItem::Volume)) {
+            let vertical = q.layout == QuickStyle::Glass;
+            let mut rail = if vertical { r.inset(r.w * 0.34, r.h * 0.12) } else { r.inset(r.w * 0.16, r.h * 0.35) };
+            ui.p.fill(rail, 6., c.track);
+            let fill = if vertical { rail.cut_bottom(rail.h * 0.62) } else { rail.cut_left(rail.w * 0.62) };
+            ui.p.fill(fill, 5., c.accent);
+            ui.p.icon(glyph, if vertical { r } else { rect(r.x, r.y, r.w * 0.15, r.h) }, icon, c.text);
+        } else if short || r.h < 24. || (q.layout == QuickStyle::Compact && matches!(cell, Cell::Item(QuickItem::Action(_)))) {
+            ui.p.icon(glyph, r, icon, c.text);
+        } else if r.w > 90. {
+            let mut inner = r.inset(4., 0.);
+            ui.p.icon(glyph, inner.cut_left(24.), icon, c.text);
+            ui.text(label, inner, 11.5, 550, c.text);
+        } else {
+            ui.p.icon(glyph, r.center(r.w, 18.).offset(0., -7.), icon, c.text);
+            ui.center(label, r.center(r.w - 4., 16.).offset(0., 9.), 10.5, 520, c.text);
+        }
+        if let Cell::Item(item) = cell {
+            target(ui, item, r);
         }
     }
 }
@@ -277,7 +230,8 @@ fn taskbar(ui: &mut Ui, r: Rect) {
     ui.p.stroke(r, 16., 1., c.line);
     let mut a = r.inset(12., 6.);
     let top = style.edge == Edge::Top;
-    if r.h >= 66. {
+    let detached = st.detached_pill(ctx.monitor);
+    if r.h >= 66. && !detached {
         let label = if top { a.cut_bottom(22.) } else { a.cut_top(22.) };
         let edge = if top { tr("Top") } else { tr("Bottom") };
         ui.text(tr("Preview"), label.inset(4., 0.), 12., 600, c.text);
@@ -290,13 +244,26 @@ fn taskbar(ui: &mut Ui, r: Rect) {
         ui.center(tr("Empty bar"), a, 13., 550, c.text);
         return;
     }
-    let zoom = (a.w / ctx.w).min(a.h / (style.row_height() + 6.)).min(1.);
+    let zoom = (a.w / ctx.w).min(a.h / ((style.row_height() + 6.) * if detached { 2.3 } else { 1. })).min(1.);
     for (i, mut cell) in row {
         if i == Island::Pill {
             cell.h = crate::layout::resting_pill_height(st, ctx.monitor);
         }
         let scaled = cell.scale(zoom);
-        let hit = rect(a.cx() + (cell.x - ctx.w / 2.) * zoom, a.cy() - scaled.h / 2., scaled.w, scaled.h);
+        let y = if !detached {
+            a.cy() - scaled.h / 2.
+        } else if i != Island::Pill {
+            if top {
+                a.y
+            } else {
+                a.bottom() - scaled.h
+            }
+        } else {
+            let available = a.h - 2. * scaled.h;
+            let fraction = if style.pill.placement == PillPlacement::Top { 0. } else { style.pill.y };
+            a.y + if top { scaled.h } else { 0. } + available * fraction
+        };
+        let hit = rect(a.cx() + (cell.x - ctx.w / 2.) * zoom, y, scaled.w, scaled.h);
         capsule(ui, ctx, i, hit, zoom);
         ui.out.previews.push((PreviewTarget::Capsule(i), hit.inset(-2., -3.)));
     }

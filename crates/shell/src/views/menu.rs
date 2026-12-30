@@ -112,6 +112,24 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             use smooth_core::config::Island;
             let mut rows = items(st, monitor, base);
             let island = *island;
+            if island == Island::Pill && st.detached_pill(monitor) {
+                for (label, reset) in [(tr("Return to bar"), false), (tr("Reset position"), true)] {
+                    let key = st.edit_key(monitor);
+                    rows.push(i(
+                        g::BACK,
+                        label,
+                        Act::Set(Rc::new(move |c| {
+                            let pill = &mut c.bar.edit(key.as_deref()).pill;
+                            if reset {
+                                pill.x = 0.5;
+                                pill.y = 0.;
+                            } else {
+                                pill.placement = smooth_core::config::PillPlacement::Bar;
+                            }
+                        })),
+                    ));
+                }
+            }
             let name = match island {
                 Island::Mod(slot) => crate::mods::label(st, slot),
                 _ => super::settings::island_name(island),

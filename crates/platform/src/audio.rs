@@ -43,7 +43,11 @@ pub enum Cmd {
     Volume(f32),
     /// Change by hundredths.
     Step(i32),
-    StepApp { app: String, programs: Vec<String>, steps: i32 },
+    StepApp {
+        app: String,
+        programs: Vec<String>,
+        steps: i32,
+    },
     ToggleMute,
     Device(String),
     Session(String, f32),

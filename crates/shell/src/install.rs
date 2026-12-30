@@ -54,12 +54,20 @@ fn folder(var: &str, rest: &str) -> PathBuf {
 fn home() -> PathBuf {
     let layers = folder("LOCALAPPDATA", r"Programs\Layers");
     let legacy = folder("LOCALAPPDATA", r"Programs\SLOY");
-    if layers.exists() || !legacy.exists() { layers } else { legacy }
+    if layers.exists() || !legacy.exists() {
+        layers
+    } else {
+        legacy
+    }
 }
 fn shortcut() -> PathBuf {
     let layers = folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Layers.lnk");
     let legacy = folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\SLOY.lnk");
-    if layers.exists() || !legacy.exists() { layers } else { legacy }
+    if layers.exists() || !legacy.exists() {
+        layers
+    } else {
+        legacy
+    }
 }
 
 /// Ask the running copy to leave, and wait until its file is free.

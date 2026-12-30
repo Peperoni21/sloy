@@ -1,7 +1,7 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
 use crate::app::{App, Tick};
-use crate::overlay::{Cargo, IslandDrag, Panel, Side, Slot};
+use crate::overlay::{Cargo, IslandDrag, Panel, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
@@ -27,6 +27,7 @@ pub enum Grab {
         slot: Slot,
         place: Place,
         label: String,
+        shortcut: Option<String>,
         button: Button,
         x: f32,
         y: f32,
@@ -34,11 +35,21 @@ pub enum Grab {
         take: Option<u64>,
     },
     /// The slider and its rail at the start of the drag.
-    Slide(Slide, Rect),
+    Slide(Slide, Rect, Axis),
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
     Island,
+    Tile {
+        win: isize,
+        slot: Slot,
+        source: smooth_core::config::QuickTile,
+        key: Option<String>,
+    },
+    Pill {
+        win: isize,
+        offset: (f32, f32),
+    },
     /// A window hanging on the pointer by its picture.
     Window,
     /// A detached panel being moved by its middle button.
@@ -74,6 +85,9 @@ impl App {
                             self.screens[n].left_input();
                         }
                         self.point(n, None);
+                        if self.screens[n].manual_pill(&self.st) {
+                            self.aside();
+                        }
                     }
                 }
             }
@@ -94,7 +108,16 @@ impl App {
     fn at_the_edge(&mut self, n: usize) {
         // What is full screen has the edge to itself: a video has buttons there, and in a game the
         // pointer goes anywhere without being seen.
-        if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
+        let screen = &self.screens[n];
+        if screen.manual_pill(&self.st) {
+            let (x, y) = screen.point(self.last.0 - screen.m.x, self.last.1 - screen.m.y);
+            let zone = screen.pill_zone(&self.st, x, y);
+            self.aside();
+            if zone {
+                return;
+            }
+        }
+        if self.screens[n].side.row() || !self.at_edge(&self.screens[n]) || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
@@ -121,6 +144,15 @@ impl App {
             self.drag_pinned(n, slot, x, y, offset);
             return;
         }
+        if let Grab::Pill { win, offset } = self.grab {
+            if h != win || util::pressed(VK_ESCAPE) {
+                win::capture(None);
+                return self.let_go();
+            }
+            let (x, y) = self.screens[n].point(x, y);
+            self.move_pill(n, x, y, offset);
+            return;
+        }
         self.at_the_edge(n);
         let (x, y) = self.screens[n].point(x, y);
         match &self.grab {
@@ -143,6 +175,15 @@ impl App {
                 if *button != Button::Left {
                     return;
                 }
+                if far > APP_DRAG && self.st.edit_tiles {
+                    if let Some((Act::HideQuick(smooth_core::config::QuickItem::Action(source)), _)) = self.screens[n].spot(*slot, *place).map(|(s, r)| (s.act.clone(), r)) {
+                        let slot = *slot;
+                        self.feel(n, slot, *place, None);
+                        self.grab = Grab::Tile { win: h, slot, source, key: self.st.editing_display.clone() };
+                        self.tile_target(n, slot, source, x, y);
+                        return;
+                    }
+                }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
@@ -151,7 +192,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() && self.is_island(n, *slot) => {
+                    (Slot::Bar(i), None) if !(*i == Island::Pill && self.st.detached_pill(self.screens[n].m.id)) && far > ISLAND_DRAG && self.shown.panel.is_none() && self.is_island(n, *slot) => {
                         let i = *i;
                         let place = *place;
                         let Some(r) = self.screens[n].island(i) else { return };
@@ -179,18 +220,19 @@ impl App {
                     _ => {}
                 }
             }
-            Grab::Slide(s, r) => {
-                let (s, r) = (s.clone(), *r);
-                self.slide(&s, r, x);
+            Grab::Slide(s, r, axis) => {
+                let v = axis.value(*r, x, y);
+                self.slide_to(&s.clone(), v);
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Tile { slot, source, .. } => self.tile_target(n, *slot, *source, x, y),
             Grab::Island => self.drag_island(n, x),
             Grab::Window => {}
-            Grab::Pinned { .. } => {}
+            Grab::Pill { .. } | Grab::Pinned { .. } => {}
         }
     }
 
@@ -369,7 +411,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window | Grab::Island) {
+        if matches!(self.grab, Grab::Window | Grab::Island | Grab::Pill { .. } | Grab::Tile { .. }) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -402,6 +444,15 @@ impl App {
         }
         // The entire pane is a middle-click target, including blank glass.
         if button == Button::Middle && matches!(self.grab, Grab::None) {
+            if slot == Slot::Bar(Island::Pill) && self.is_island(n, slot) && self.st.detached_pill(self.screens[n].m.id) {
+                if let Some(r) = self.screens[n].island(Island::Pill) {
+                    util::pressed(VK_ESCAPE);
+                    self.grab = Grab::Pill { win: h, offset: (x - r.x, y - r.y) };
+                    self.shown.moving_pill = Some((h, r));
+                    win::capture(Some(h));
+                }
+                return;
+            }
             if let Slot::Pinned(_) = slot {
                 let Some(surface) = self.screens[n].surface(slot) else { return };
                 self.grab = Grab::Pinned { win: h, slot, offset: (x - surface.rect.x, y - surface.rect.y) };
@@ -453,9 +504,9 @@ impl App {
         win::capture(Some(h));
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
-                let rail = s.rail(r);
-                self.slide(s, rail, x);
-                Grab::Slide(s.clone(), rail)
+                let rail = if spot.axis == Axis::Vertical { r } else { s.rail(r) };
+                self.slide_to(s, spot.axis.value(rail, x, y));
+                Grab::Slide(s.clone(), rail, spot.axis)
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
@@ -467,7 +518,18 @@ impl App {
                     self.squeeze(n, slot, Some((x, y)));
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press {
+                    win: h,
+                    slot,
+                    place,
+                    shortcut: if let Act::QuickMod(id) = &spot.act { Some(id.clone()) } else { None },
+                    label: spot.label.clone(),
+                    button,
+                    x,
+                    y,
+                    drag: spot.drag.clone(),
+                    take: spot.take,
+                }
             }
         };
     }
@@ -508,13 +570,20 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, shortcut, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, None);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                if hit != Some((slot, Some(place)))
+                    || spot.label != label
+                    || shortcut.as_ref()
+                        != match &spot.act {
+                            Act::QuickMod(id) => Some(id),
+                            _ => None,
+                        }
+                {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -554,7 +623,12 @@ impl App {
                 self.squeeze(n, slot, None);
                 self.feel(n, slot, place, None);
             }
-            Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Slide(s, r, axis) => {
+                if axis == Axis::Vertical {
+                    self.slide_to(&s, axis.value(r, x, y));
+                }
+                self.slide_end(&s);
+            }
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Island => {
                 if button == Button::Left && self.shown.held.as_ref().is_some_and(|d| d.x != x) {
@@ -563,6 +637,30 @@ impl App {
                 if let Some(d) = self.shown.held.take().filter(|d| d.input == h && button == Button::Left && d.order != self.st.cfg.bar.order) {
                     self.set(|c| c.bar.order = d.order);
                 }
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Tile { win, slot, source, key } => {
+                self.tile_target(n, slot, source, x, y);
+                if let Some((target, _)) = self.st.tile_drop.take().filter(|_| win == h && button == Button::Left && self.st.editing_display == key) {
+                    self.set(|c| c.bar.edit(key.as_deref()).quick.insert_action(source, target));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Pill { win, offset } => {
+                if win == h && button == Button::Middle && !util::pressed(VK_ESCAPE) {
+                    self.move_pill(n, x, y, offset);
+                    if let Some((_, r)) = self.shown.moving_pill {
+                        let b = crate::layout::pill_bounds(&self.st, self.screens[n].ctx);
+                        let key = self.st.edit_key(monitor);
+                        self.set(|c| {
+                            let cfg = &mut c.bar.edit(key.as_deref()).pill;
+                            cfg.placement = smooth_core::config::PillPlacement::Floating;
+                            cfg.x = (r.x - b.x) / (b.w - r.w).max(1.);
+                            cfg.y = (r.y - b.y) / (b.h - r.h).max(1.);
+                        });
+                    }
+                }
+                self.shown.moving_pill = None;
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
@@ -595,6 +693,14 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
+            Grab::Tile { .. } => {
+                self.st.tile_drop = None;
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Pill { .. } => {
+                self.shown.moving_pill = None;
+                self.dirty |= topic::VIEW;
+            }
             Grab::Island => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -610,10 +716,6 @@ impl App {
         }
     }
 
-    fn slide(&mut self, s: &Slide, r: Rect, x: f32) {
-        let v = (x - r.x) / r.w.max(1.0);
-        self.slide_to(s, v.clamp(0.0, 1.0));
-    }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
             Slide::Volume | Slide::PlayerVolume => {
@@ -633,9 +735,8 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Slide::Brightness(m) => {
-                for x in self.st.screens.iter_mut().filter(|x| x.monitor == *m) {
-                    x.level = v;
-                }
+                let Some(screen) = self.st.screens.iter_mut().find(|x| x.monitor == *m) else { return };
+                screen.level = v;
                 let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
                 self.dirty |= topic::SOUND;
             }
@@ -693,13 +794,41 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
+    fn tile_target(&mut self, n: usize, slot: Slot, source: smooth_core::config::QuickTile, x: f32, y: f32) {
+        let next = self.screens[n].surface(slot).and_then(|s| {
+            let q = &self.st.edited_bar().quick;
+            let pos = |tile| q.tiles().position(|t| t == tile);
+            s.page.out.previews.iter().find_map(|(target, r)| {
+                let crate::ui::PreviewTarget::Quick(smooth_core::config::QuickItem::Action(tile)) = target else { return None };
+                if *tile == source || !r.contains(x - s.rect.x, y - s.rect.y) {
+                    return None;
+                }
+                Some((*tile, pos(source)? < pos(*tile)?))
+            })
+        });
+        if self.st.tile_drop != next {
+            self.st.tile_drop = next;
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    fn move_pill(&mut self, n: usize, x: f32, y: f32, offset: (f32, f32)) {
+        let b = crate::layout::pill_bounds(&self.st, self.screens[n].ctx);
+        if let Some((_, r)) = &mut self.shown.moving_pill {
+            r.x = (x - offset.0).clamp(b.x, (b.right() - r.w).max(b.x));
+            r.y = (y - offset.1).clamp(b.y, (b.bottom() - r.h).max(b.y));
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     fn drag_island(&mut self, n: usize, x: f32) {
         let screen = &self.screens[n];
         let Some(d) = self.shown.held.as_mut().filter(|d| d.input == screen.input) else { return };
         d.x = x;
         self.dirty |= topic::VIEW;
         // Skip hidden widgets when choosing a neighbour, but keep them in the saved order.
-        let (indices, centres): (Vec<_>, Vec<_>) = d.order.iter().enumerate().filter_map(|(k, &i)| Some((k, screen.island(i)?.cx()))).unzip();
+        let (indices, centres): (Vec<_>, Vec<_>) =
+            d.order.iter().enumerate().filter(|(_, i)| **i != Island::Pill || !self.st.detached_pill(screen.m.id)).filter_map(|(k, &i)| Some((k, screen.island(i)?.cx()))).unzip();
         let Some(from) = indices.iter().position(|&k| d.order[k] == d.kind) else { return };
         let to = drop_index(&centres, from, x);
         move_item(&mut d.order, indices[from], indices[to]);
@@ -891,6 +1020,10 @@ impl App {
 
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
+        if k == VK_ESCAPE && matches!(self.grab, Grab::Pill { .. } | Grab::Tile { .. }) {
+            win::capture(None);
+            return self.let_go();
+        }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() && self.shown.pinned.is_empty() {
             return;
@@ -903,7 +1036,13 @@ impl App {
                 self.set_field(Some(Field::Settings));
                 return;
             }
+
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.st.appearance.draft.is_some() && self.shown.showing(&What::Settings(Page::Look)) => {
+                self.st.appearance.cancel();
+                self.dirty |= topic::VIEW;
+                return;
+            }
             VK_ESCAPE if self.st.from_connections && self.st.wifi_ask.is_none() && matches!(self.panel(), Some(What::Quick(Quick::Wifi | Quick::Bluetooth))) => {
                 return self.open(What::Quick(Quick::Connections), None, None);
             }
@@ -981,7 +1120,8 @@ impl App {
             }
         }
         match k {
-            VK_LEFT | VK_RIGHT if self.nudge(if k == VK_LEFT { -0.05 } else { 0.05 }) => {}
+            VK_UP | VK_DOWN if self.nudge(if k == VK_UP { 0.05 } else { -0.05 }, true) => {}
+            VK_LEFT | VK_RIGHT if self.nudge(if k == VK_LEFT { -0.05 } else { 0.05 }, false) => {}
             VK_LEFT => self.go(-1.0, 0.0),
             VK_RIGHT => self.go(1.0, 0.0),
             VK_UP => self.go(0.0, -1.0),
@@ -1104,10 +1244,10 @@ impl App {
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
     }
     /// Arrow keys on a slider change it.
-    fn nudge(&mut self, by: f32) -> bool {
+    fn nudge(&mut self, by: f32, vertical: bool) -> bool {
         let Some((w, slot, p)) = self.focus else { return false };
         let Some(n) = self.index(w) else { return false };
-        let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
+        let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).filter(|(s, _)| !vertical || s.axis == Axis::Vertical).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
         self.slide_to(&s, (v + by).clamp(0.0, 1.0));
         self.slide_end(&s);
         true
@@ -1188,6 +1328,9 @@ impl App {
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
+                if self.st.bar_on(self.st.monitor).quick.layout == smooth_core::config::QuickStyle::Compact {
+                    self.st.more_quick = true;
+                }
                 // The icons only have places once Quick settings has been painted.
                 self.focus_tray = true;
             }

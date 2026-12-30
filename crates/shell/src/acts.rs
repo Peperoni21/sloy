@@ -384,6 +384,40 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer || self.st.side_by_side));
                 self.dirty |= topic::SOUND;
             }
+            Act::PreviewPreset(preset) => {
+                self.st.appearance.draft = preset;
+                self.dirty |= topic::VIEW;
+            }
+            Act::ApplyPreset => {
+                if let Some(next) = self.st.appearance.apply(&self.st.cfg.look) {
+                    let undo = self.st.appearance.undo.take();
+                    self.set(|c| next.restore(&mut c.look));
+                    self.st.appearance.undo = undo;
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::UndoPreset => {
+                self.st.appearance.cancel();
+                if let Some(last) = self.st.appearance.undo.take() {
+                    self.set(|c| last.restore(&mut c.look));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::EditTiles => {
+                self.st.edit_tiles ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::QuickMod(id) => {
+                if !self.st.bar_on(at.monitor).quick.mod_ids.contains(&id) {
+                    return;
+                }
+                let Some(slot) = self.st.mods.shortcut(&id) else { return };
+                if id == crate::mods::package::MUSIC {
+                    self.act(Act::Open(What::Music), at);
+                } else {
+                    self.mods_action(crate::mods::Action::Click(slot), at);
+                }
+            }
             Act::HideQuick(item) => {
                 let key = if matches!(at.slot, Slot::Sheet | Slot::Pinned(_)) { self.st.editing_display.clone() } else { self.st.edit_key(at.monitor) };
                 let inherited = key.as_ref().is_some_and(|k| !self.st.cfg.bar.displays.contains_key(k));

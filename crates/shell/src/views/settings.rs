@@ -452,6 +452,12 @@ fn quick_reset(l: &mut List, hint: &str, change: fn(&mut BarStyle)) {
 fn quick_rows(l: &mut List) {
     let st = l.ui.st;
     let q = &st.edited_bar().quick;
+    l.pick(
+        tr("Quick settings style"),
+        "",
+        &[(tr("Classic"), QuickStyle::Classic), (tr("Compact view"), QuickStyle::Compact), (tr("Tiles"), QuickStyle::Glass)]
+            .map(|(name, v)| (name, q.layout == v, edit_style(st, move |b| b.quick.layout = v))),
+    );
     l.dimension(tr("Panel width"), BarSize::Quick);
     l.section(tr("Visible controls"));
     for item in QuickItem::CONTROLS {
@@ -484,14 +490,14 @@ fn quick_rows(l: &mut List) {
         s.tip = Some(format!("{} · {name}", if on { tr("Remove from quick settings") } else { tr("Show again") }));
     }
     quick_reset(l, tr("Reset width and controls. Keep the action order and visibility."), |b| {
-        let q = &mut b.quick;
-        *q = QuickLayout { order: std::mem::take(&mut q.order), hidden: std::mem::take(&mut q.hidden), ..QuickLayout::default() };
+        b.quick.reset_controls();
     });
 }
 
 fn quick_actions(l: &mut List) {
     let st = l.ui.st;
     let q = &st.edited_bar().quick;
+    l.switch(tr("Edit tiles"), tr("Drag an action in the preview or use the arrows."), st.edit_tiles, Act::EditTiles);
     let count = q.tiles().count();
     let hidden = q.order.iter().copied().filter(|t| q.hidden.contains(t));
     for (i, tile) in q.tiles().chain(hidden).enumerate() {
@@ -501,12 +507,12 @@ fn quick_actions(l: &mut List) {
             l.section(tr("Hidden actions"));
         } else if i == 0 {
             l.section(tr("Visible immediately"));
-        } else if i == QuickLayout::COLUMNS {
+        } else if i == q.first_count() {
             l.section(tr("Under More"));
         }
         let (glyph, name) = super::quick::tile_info(tile);
         let r = l.a.cut_top(45.).inset(0., 2.5);
-        l.record(name, "", r);
+        l.record(name, if on && q.layout == QuickStyle::Glass { tr("Tile size") } else { "" }, r);
         if l.dry {
             continue;
         }
@@ -522,6 +528,24 @@ fn quick_actions(l: &mut List) {
             spot.preview = Some(PreviewTarget::Quick(item));
             spot.tip = Some(format!("{} · {name}", tr("Remove from quick settings")));
             row.cut_right(50.);
+            if q.layout == QuickStyle::Glass {
+                let wide = q.wide.contains(&tile);
+                let r = row.cut_right(46.).center(42., 30.);
+                let s = ui.button(
+                    r,
+                    None,
+                    if wide { "2×1" } else { "1×1" },
+                    Kind::Normal,
+                    Act::Set(edit_style(st, move |b| {
+                        b.quick.wide.retain(|t| *t != tile);
+                        if !wide {
+                            b.quick.wide.push(tile);
+                        }
+                    })),
+                );
+                s.tip = Some(format!("{} · {name}", tr("Tile size")));
+                s.detail = s.tip.clone().unwrap();
+            }
             for (down, icon, label) in [(true, g::DOWN, tr("Move down")), (false, g::UP, tr("Move up"))] {
                 let button = row.cut_right(32.).center(30., 30.);
                 if (down && i + 1 < count) || (!down && i > 0) {
@@ -548,7 +572,37 @@ fn quick_actions(l: &mut List) {
     quick_reset(l, tr("Show all actions in the original order."), |b| {
         b.quick.order = QuickTile::ALL.to_vec();
         b.quick.hidden.clear();
+        b.quick.wide.clear();
     });
+    l.section(tr("Mod shortcuts"));
+    for (i, key) in q.mod_ids.iter().enumerate() {
+        let label = st.mods.find(key).filter(|m| m.active).map_or_else(|| format!("{key} · {}", tr("Off")), |m| m.package.spec.name.clone());
+        if let Some(mut row) = l.row(&label, "", 114.) {
+            for (step, icon, title) in [(0, g::CLOSE, tr("Remove from quick settings")), (1, g::DOWN, tr("Move down")), (-1, g::UP, tr("Move up"))] {
+                let r = row.cut_right(38.).center(36., 36.);
+                let Some(j) = i.checked_add_signed(step).filter(|j| *j < q.mod_ids.len()) else { continue };
+                let id = key.clone();
+                let act = edit_style(st, move |b| {
+                    let ids = &mut b.quick.mod_ids;
+                    if ids.get(i) != Some(&id) || j >= ids.len() {
+                        return;
+                    }
+                    if i == j {
+                        ids.remove(i);
+                    } else {
+                        ids.swap(i, j);
+                    }
+                });
+                let tip = format!("{title} · {label}");
+                l.ui.icon_button(r, icon, &tip, Act::Set(act)).tip = Some(tip.clone());
+            }
+        }
+    }
+    for m in st.mods.items.iter().filter(|m| m.active && !q.mod_ids.iter().any(|id| id == m.id())) {
+        let id = m.id().to_owned();
+        l.button(&m.package.spec.name, "", tr("Add shortcut"), Act::Set(edit_style(st, move |b| b.quick.mod_ids.push(id.clone()))));
+    }
+    l.button(tr("Reset entire menu"), tr("Restore Classic, controls and action order and remove mod shortcuts."), tr("Reset"), Act::Set(edit_style(st, |b| b.quick = QuickLayout::default())));
 }
 
 fn island_row(l: &mut List, title: &str, on: bool, bare: bool, set: impl Fn(bool, Option<bool>) -> Change) {
@@ -563,6 +617,24 @@ fn island_rows(l: &mut List) {
     use smooth_core::mods::Placement;
     let st = l.ui.st;
     let bar = st.edited_bar();
+    let position = l.a;
+    l.pick(
+        tr("Pill position"),
+        "",
+        &[(tr("In bar"), PillPlacement::Bar), (tr("Top centre"), PillPlacement::Top), (tr("Floating"), PillPlacement::Floating)]
+            .map(|(name, v)| (name, bar.pill.placement == v, edit_style(st, move |b| b.pill.placement = v))),
+    );
+    if bar.pill.placement != PillPlacement::Bar {
+        l.pick(
+            tr("Pill visibility"),
+            tr("Hold the pointer at the centre of the top edge to reveal the pill."),
+            &[(tr("Always"), PillVisibility::Always), (tr("On events"), PillVisibility::Events), (tr("At the edge"), PillVisibility::Edge)]
+                .map(|(name, v)| (name, bar.pill.visibility == v, edit_style(st, move |b| b.pill.visibility = v))),
+        );
+        l.note(tr("Drag the pill with the middle mouse button. Esc cancels the move."));
+    } else {
+        l.record(tr("Pill visibility"), tr("Top centre"), position);
+    }
     l.note(if st.editing_display.is_some() { tr("Widget order and pinned icons are shared across displays.") } else { tr("Drag islands along the bar to arrange them.") });
     let active = |i| bar.visible(i, &st.cfg.bar.order);
     for &i in Island::ALL.iter().filter(|&&i| active(i)) {
@@ -841,6 +913,8 @@ fn rows(l: &mut List, p: Page) {
             } else if p != Page::Bar {
                 let r = rect(0., mode_top, l.a.w, l.a.y - mode_top).inset(0., 3.);
                 if p == Page::BarIslands {
+                    l.record(tr("Pill position"), tr("Icons only"), r);
+                    l.record(tr("Pill visibility"), tr("Icons only"), r);
                     for &i in Island::ALL {
                         l.record(island_name(i), tr("Icons only"), r);
                     }
@@ -1227,7 +1301,7 @@ const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "use
 /// label on narrow displays so the colour targets never sit on top of text.
 fn look_row(l: &mut List, title: &str, divider: bool, extra: Option<(&str, &str)>) -> Option<Rect> {
     let narrow = l.a.w < 480.0;
-    let mut row = l.a.cut_top(if narrow { 84.0 } else { 68.0 }).inset(5.0, 0.0);
+    let mut row = l.a.cut_top(if narrow { 84.0 } else { 54.0 }).inset(5.0, 0.0);
     l.record(title, "", row);
     if let Some((title, hint)) = extra {
         l.record(title, hint, row);
@@ -1272,6 +1346,42 @@ fn glass_adjustments(l: &mut List, tint: f32, refraction: f32) {
     }
 }
 
+fn gallery(l: &mut List) {
+    use super::appearance::{card, preset_name};
+    use smooth_core::appearance::AppearancePreset;
+    let st = l.ui.st;
+    let current = AppearancePreset::active(&st.cfg.look);
+    let draft = st.appearance.draft;
+    let active = draft.or(current);
+    let selected = active.map(preset_name).unwrap_or_else(|| tr("Custom settings"));
+    let title = format!("{} · {selected}", tr("All displays"));
+    l.section(&title);
+    let cols = if l.a.w >= 460. { 4 } else { 2 };
+    for group in AppearancePreset::ALL.chunks(cols) {
+        for (&preset, r) in group.iter().zip(l.a.cut_top(114.).inset(2., 4.).columns(cols, 9.)) {
+            l.record(preset_name(preset), tr("Glass styles"), r);
+            if !l.dry {
+                card(l.ui, r, preset, Some(preset) == active);
+            }
+        }
+    }
+    if draft.is_some() {
+        let row = l.a.cut_top(46.).inset(0., 4.).columns(2, 8.);
+        if !l.dry {
+            l.ui.button(row[0], None, tr("Cancel"), Kind::Normal, Act::PreviewPreset(None));
+            l.ui.button(row[1], Some(g::CHECK), tr("Apply"), Kind::Primary, Act::ApplyPreset);
+        }
+    } else if st.appearance.undo.is_some() {
+        l.button(tr("Previous style"), "", tr("Show again"), Act::UndoPreset);
+    }
+    if !st.look.transparency && !st.cfg.general.resource_mode.opaque() {
+        l.note(tr("Windows transparency is off. Your glass settings are saved."));
+    }
+    if !st.animations() {
+        l.note(tr("Motion is off. Your animation settings are saved."));
+    }
+}
+
 fn appearance(l: &mut List) {
     let st = l.ui.st;
     if st.cfg.general.resource_mode.opaque() {
@@ -1280,12 +1390,22 @@ fn appearance(l: &mut List) {
     let look = &st.cfg.look;
     let view_height = H.min(l.ui.ctx.h - 90.0) - 129.0;
     let liquid = l.ui.liquid();
-    let rows = if liquid { 306. } else { 296. };
-    let preview = l.a.cut_top((view_height - rows).clamp(148.0, 266.0).min(l.a.w * 0.54));
+    let inline_gallery = l.a.w >= 480. && view_height >= 470.;
+    let rows = if inline_gallery {
+        415.
+    } else if liquid {
+        306.
+    } else {
+        296.
+    };
+    let preview = l.a.cut_top((view_height - rows).clamp(if inline_gallery { 104. } else { 148. }, 266.).min(l.a.w * 0.54));
     if !l.dry {
         super::appearance::desktop(l.ui, preview);
     }
     l.a.cut_top(8.0);
+    if inline_gallery {
+        gallery(l);
+    }
     if let Some(q) = look_row(l, tr("Theme"), false, None) {
         let themes = [(tr("Light"), Theme::Light), (tr("Dark"), Theme::Dark), (tr("Automatic"), Theme::Auto)];
         let cells = themes.map(|(name, theme)| (name.to_owned(), look.theme == theme, Act::Set(Rc::new(move |cfg| cfg.look.theme = theme))));
@@ -1315,12 +1435,15 @@ fn appearance(l: &mut List) {
         ui.p.icon(g::DOWN, q.cut_right(42.0), 13.0, ui.c.text);
         ui.text(name, q, 14.0, 520, ui.c.text);
     }
-    let tint = (look.tint - 0.3) / 0.65;
+    let tint = look.tint_fraction();
     if liquid {
         glass_adjustments(l, tint, look.refraction);
     }
     if let Some(q) = look_row(l, tr("Accent"), true, None) {
         accent(l.ui, q);
+    }
+    if !inline_gallery {
+        gallery(l);
     }
     l.a.cut_top(12.0);
 }
@@ -1333,7 +1456,7 @@ fn effects(l: &mut List) {
     }
     let look = &st.cfg.look;
     let liquid = l.ui.liquid();
-    let tint = (look.tint - 0.3) / 0.65;
+    let tint = look.tint_fraction();
     let inline_preset = l.a.w >= 270.;
     if liquid {
         l.note(tr("Blur and colour fringe range from 0 to 200%. The standard value is 100%."));

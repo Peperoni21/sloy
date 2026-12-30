@@ -954,7 +954,11 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx, mode: Pill) {
                 *value
             } else {
                 f.icon(volume_glyph(st), 16.0, c.text);
-                if st.sound.muted { 0.0 } else { st.sound.volume }
+                if st.sound.muted {
+                    0.0
+                } else {
+                    st.sound.volume
+                }
             };
             f.gap(12.0);
             f.add(130.0, |ui, r| {

@@ -97,6 +97,10 @@ pub fn in_the_middle(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
 }
 
+pub fn pill_panel(st: &State, monitor: isize, what: &What) -> bool {
+    st.detached_pill(monitor) && (panel_owner(what) == Some(Island::Pill) || matches!(what,What::Widget(i @ Island::Mod(_)) if !st.cfg.bar.order.contains(i)))
+}
+
 pub fn floating_rect(st: &State, ctx: Ctx, what: &What, from: Rect, size: (f32, f32), over_apps: bool) -> Rect {
     match what {
         What::Settings(_) => layout::settings_rect(st, ctx, size),
@@ -104,8 +108,41 @@ pub fn floating_rect(st: &State, ctx: Ctx, what: &What, from: Rect, size: (f32, 
         What::Start => layout::start(st, ctx, size),
         What::Menu(_) => layout::at(st, ctx, from.x, from.y, size),
         What::Tip(_) => layout::above(st, ctx, from, size, if over_apps { 19.0 } else { 9.0 }),
+        w if pill_panel(st, ctx.monitor, w) => layout::pill_panel(layout::pill_bounds(st, ctx), from, size, true),
         w if panel_owner(w).is_some() => layout::popover(st, ctx, from, size),
         _ => layout::above(st, ctx, from, size, 10.0),
+    }
+}
+
+fn pill_zone(width: f32) -> Rect {
+    let w = width.min(240.);
+    rect((width - w) * 0.5, 0., w, 3.)
+}
+fn edge_enabled(manual: bool, full: bool) -> bool {
+    manual && !full
+}
+
+/// The only wakeups are the two deadlines. Mouse leave cancels a pending reveal.
+#[derive(Default)]
+pub struct PillEdge {
+    pub shown: bool,
+    deadline: Option<Instant>,
+}
+impl PillEdge {
+    pub fn update(&mut self, now: Instant, zone: bool, hold: bool) -> Option<Instant> {
+        if hold {
+            self.shown = true;
+        }
+        if self.shown == (zone || hold) {
+            self.deadline = None;
+        } else {
+            let at = self.deadline.get_or_insert(now + Duration::from_millis(if self.shown { 400 } else { 250 }));
+            if now >= *at {
+                self.shown = !self.shown;
+                self.deadline = None;
+            }
+        }
+        self.deadline
     }
 }
 
@@ -113,6 +150,7 @@ pub fn floating_rect(st: &State, ctx: Ctx, what: &What, from: Rect, size: (f32, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Here,
+    Row,
     /// Only the pill, because it has something to say.
     Pill,
     /// Nothing of it, but there is a panel in the middle of the screen.
@@ -134,6 +172,16 @@ pub struct Scene {
     pub news: bool,
 }
 impl Side {
+    pub fn row(self) -> bool {
+        matches!(self, Side::Here | Side::Row)
+    }
+    pub fn with_pill(mut scene: Scene, visible: bool) -> Side {
+        scene.news = visible;
+        match Self::of(scene) {
+            Self::Here if !visible => Self::Row,
+            side => side,
+        }
+    }
     pub fn of(s: Scene) -> Side {
         match s {
             _ if !s.away || s.revealed || s.used => Side::Here,
@@ -145,6 +193,7 @@ impl Side {
     pub fn shows(self, i: Island) -> bool {
         match self {
             Side::Here => true,
+            Side::Row => i != Island::Pill,
             Side::Pill => i == Island::Pill,
             Side::Panel | Side::Gone => false,
         }
@@ -170,6 +219,7 @@ pub struct Shown {
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
     pub held: Option<IslandDrag>,
+    pub moving_pill: Option<(isize, Rect)>,
     pub cargo: Option<Cargo>,
 }
 
@@ -302,6 +352,7 @@ impl Drop for DesktopLayer {
 
 pub struct Overlay {
     pub m: Monitor,
+    pub pill_edge: PillEdge,
     pub scale: f32,
     pub ctx: Ctx,
     pub show: isize,
@@ -352,6 +403,7 @@ pub struct Overlay {
     region: Vec<win::RoundBox>,
     pub side: Side,
     /// The pill is out without the others, so it takes the middle of the screen.
+    pill_anchor: layout::PillAnchor,
     alone: bool,
     /// What was out of sight goes to its new place unseen.
     unseen: bool,
@@ -425,6 +477,8 @@ impl Overlay {
             held: None,
             region: vec![],
             side: Side::Here,
+            pill_anchor: Default::default(),
+            pill_edge: Default::default(),
             alone: false,
             unseen: false,
             kept_off: false,
@@ -689,18 +743,42 @@ impl Overlay {
             }
             self.bar.iter().find(|(kind, s)| *kind == i && s.what == What::Island(i)).map(|(_, s)| s.rect.w)
         });
+        let detached = st.detached_pill(self.m.id);
+        let moving = shown.moving_pill.filter(|(input, _)| *input == self.input);
+        if detached {
+            if let Some((_, r)) = places.iter_mut().find(|p| p.0 == Island::Pill) {
+                if let Some((_, pos)) = moving {
+                    r.x = pos.x;
+                    r.y = pos.y;
+                } else {
+                    let bounds = layout::pill_bounds(st, self.ctx);
+                    let cfg = st.bar_on(self.m.id).pill;
+                    *r = if let Some((Island::Pill, size)) = grown {
+                        let rest = layout::detached_pill_rect(bounds, views::bar::size(st, &sh, self.ctx, Island::Pill), &cfg);
+                        layout::pill_panel(bounds, self.pill_anchor.place(cfg, bounds, rest), size, false)
+                    } else {
+                        self.pill_anchor.place(cfg, bounds, *r)
+                    };
+                }
+            }
+        } else {
+            self.pill_anchor = Default::default();
+        }
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
             if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
                 let dx = old.rect.x - new.x;
                 places.retain_mut(|(i, r)| {
+                    if detached && *i == Island::Pill {
+                        return true;
+                    }
                     r.x += dx;
                     *i == Island::Status || (r.x >= layout::MARGIN && r.right() <= self.ctx.w - layout::MARGIN)
                 });
             }
         }
-        if self.alone {
+        if self.alone && !detached {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
@@ -728,7 +806,7 @@ impl Overlay {
             self.configure_liquid(st, Instant::now());
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        let flow = self.liquid.is_some() && !motion.reduced && !unseen && self.side == Side::Here;
+        let flow = self.liquid.is_some() && !motion.reduced && !unseen && (self.side.row() || detached && self.side == Side::Pill);
         let expanding = grown.and_then(|(i, _)| Some((self.island(i)?, places.iter().find(|p| p.0 == i)?.1)));
         let closing = self.bar.iter().find(|(_, s)| s.what == What::Music || (flow && !matches!(s.what, What::Island(_)))).map(|b| b.0);
         let returning = closing.or(self.restoring).filter(|i| !motion.reduced && !unseen && grown.is_none() && places.iter().any(|p| p.0 == *i));
@@ -809,7 +887,7 @@ impl Overlay {
             let mut s = match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = local_drag.is_some_and(|d| d.kind == *i);
+                    let held = local_drag.is_some_and(|d| d.kind == *i) || *i == Island::Pill && moving.is_some();
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     let reshapes = s.what != what || s.rect != *r && drag.is_some();
                     // Growing swings a little, going back does not.
@@ -936,7 +1014,8 @@ impl Overlay {
             }
             let s = views::size(st, &sh, cx.ctx, &p.what);
             let over_apps = apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy()));
-            floating_rect(st, cx.ctx, &p.what, p.from, s, over_apps)
+            let from = if pill_panel(st, self.m.id, &p.what) { places.iter().find(|p| p.0 == Island::Pill).map_or(p.from, |p| p.1) } else { p.from };
+            floating_rect(st, cx.ctx, &p.what, from, s, over_apps)
         };
         let pop = companion(What::Quick(Quick::Main), 2).or_else(|| floating(&panel, false));
         let origin = pop.as_ref().filter(|p| flow && group.is_none() && p.from.w > 0. && p.from.h > 0.).map(|p| {
@@ -945,7 +1024,8 @@ impl Overlay {
             // Keep the final clearance throughout the gesture. Hovering over a
             // smaller button inside a capsule must never draw glass across it.
             let panel = rect_of(p);
-            let y = if bottom { panel.bottom() - h } else { panel.y };
+            let above = if pill_panel(st, self.m.id, &p.what) { panel.cy() < p.from.cy() } else { bottom };
+            let y = if above { panel.bottom() - h } else { panel.y };
             let r = rect((p.from.cx() - w / 2.).clamp(0., (cx.ctx.w - w).max(0.)), y, w, h);
             Shape { rect: px(r, self.scale), radius: h * self.scale / 2. }
         });
@@ -1145,17 +1225,28 @@ impl Overlay {
         [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
     }
 
+    pub fn manual_pill(&self, st: &State) -> bool {
+        edge_enabled(st.detached_pill(self.m.id) && st.bar_on(self.m.id).pill.visibility != smooth_core::config::PillVisibility::Always, self.kept_off)
+    }
+    pub fn pill_zone(&self, st: &State, x: f32, y: f32) -> bool {
+        self.manual_pill(st) && pill_zone(self.ctx.w).contains(x, y)
+    }
+
     /// Take clicks exactly where there is glass.
     pub(crate) fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
-        if self.side != Side::Here && !self.kept_off && !self.bar.is_empty() {
+        if self.manual_pill(st) {
+            let r = px(pill_zone(self.ctx.w), k);
+            v.push((r.x.ceil() as i32, 0, r.right().floor() as i32, r.bottom().ceil() as i32, 0));
+        }
+        if !self.side.row() && !self.kept_off && !self.bar.is_empty() {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
             let y = if st.bar_on(self.m.id).edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
-        let resting = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
+        let resting = self.bar.iter().filter(|b| self.side.shows(b.0) && !(b.0 == Island::Pill && st.detached_pill(self.m.id)) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
         for r in resting {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
@@ -1252,17 +1343,25 @@ impl Overlay {
     /// covered by a higher layer using the same ordering as native buttons.
     pub fn web_occlusion(&self, slot: Slot, area: Rect) -> Vec<win::RoundBox> {
         let k = self.scale;
-        self.layers().take_while(|(s, _)| *s != slot).filter_map(|(_, f)| {
-            let r = px(f.rect, k).offset(-area.x, -area.y);
-            (r.x < area.w && r.y < area.h && r.right() > 0. && r.bottom() > 0.)
-                .then(|| (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&f.what, f.rect.h) * k) as i32))
-        }).collect()
+        self.layers()
+            .take_while(|(s, _)| *s != slot)
+            .filter_map(|(_, f)| {
+                let r = px(f.rect, k).offset(-area.x, -area.y);
+                (r.x < area.w && r.y < area.h && r.right() > 0. && r.bottom() > 0.)
+                    .then(|| (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&f.what, f.rect.h) * k) as i32))
+            })
+            .collect()
     }
 
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         self.layers().find_map(|(s, f)| {
-            let below = || matches!(f.what, What::Island(_)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
+            let below = || {
+                (matches!(f.what, What::Island(_)) && !(s == Slot::Bar(Island::Pill) && st.detached_pill(self.m.id)))
+                    .then(|| self.to_the_edge(st, f.rect))
+                    .filter(|e| e.contains(x, y))
+                    .map(|_| (x - f.rect.x, f.rect.h / 2.0))
+            };
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         })
@@ -1318,6 +1417,7 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
+            let dy = if i == Island::Pill && st.detached_pill(self.m.id) { -((s.rect.bottom() + 22.) * self.scale) } else { dy };
             let f = far(s.rect);
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
@@ -1377,7 +1477,7 @@ impl Overlay {
     /// The pointer touches the edge where the bar is hidden: answer at once.
     pub fn touched(&mut self, st: &State, motion: Motion, x: f32) {
         let time = motion.bloom();
-        if time.is_zero() || self.side == Side::Here {
+        if time.is_zero() || self.side.row() {
             return;
         }
         if self.side == Side::Gone {
@@ -1583,7 +1683,13 @@ impl Overlay {
             }
         };
         soon(self.refract(now, st, awake, pointer));
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain(self.pinned.iter_mut().map(|b| &mut b.1)).chain([&mut self.pop, &mut self.sheet, &mut self.player, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain(self.pinned.iter_mut().map(|b| &mut b.1))
+            .chain([&mut self.pop, &mut self.sheet, &mut self.player, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten())
+        {
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
@@ -2294,6 +2400,45 @@ mod tests {
             assert_eq!(grows_from(&st, 0, &What::Widget(Island::Github)), None);
         }
     }
+    #[test]
+    fn v13_visibility_sequence() {
+        let scene = Scene { away: true, ..Default::default() };
+        assert_eq!(Side::with_pill(scene, true), Side::Pill);
+        assert_eq!(Side::with_pill(scene, false), Side::Gone);
+        assert_eq!(Side::with_pill(Scene::default(), false), Side::Row);
+        assert!(!Side::Row.shows(Island::Pill));
+        assert!(Side::Row.shows(Island::Apps));
+    }
+
+    #[test]
+    fn v13_visibility_edge() {
+        let now = Instant::now();
+        let mut edge = PillEdge::default();
+        for (ms, inside, hold, expected) in [
+            (0, true, false, false),
+            (249, true, false, false),
+            (250, true, false, true),
+            (300, false, false, true),
+            (699, false, false, true),
+            (700, false, false, false),
+            (800, true, false, false),
+            (999, false, false, false),
+            (1100, true, false, false),
+            (1349, true, false, false),
+            (1350, true, false, true),
+            (1400, false, true, true),
+            (2000, false, true, true),
+        ] {
+            edge.update(now + Duration::from_millis(ms), inside, hold);
+            assert_eq!(edge.shown, expected, "at {ms}");
+        }
+        let zone = pill_zone(1000.);
+        assert!(zone.contains(500., 2.));
+        assert!(!zone.contains(500., -1.) && !zone.contains(621., 1.));
+        assert!(!edge_enabled(true, true));
+        assert!(!edge_enabled(false, false));
+    }
+
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {
         let away = Scene { away: true, ..Default::default() };
