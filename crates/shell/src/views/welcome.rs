@@ -1,5 +1,5 @@
 //! First run and the setup wizard reopened from Settings.
-use super::{appearance, music, settings};
+use super::{appearance, music, resources, settings};
 use crate::mods::{package::MUSIC, Action};
 use crate::state::*;
 use crate::ui::*;
@@ -24,6 +24,7 @@ pub fn title(step: SetupStep) -> &'static str {
         SetupStep::Splash | SetupStep::Intro => tr("Welcome"),
         SetupStep::Appearance => tr("Appearance"),
         SetupStep::Panel => tr("Bar"),
+        SetupStep::Resources => tr("Resources"),
         SetupStep::Music | SetupStep::SignIn => tr("Yandex Music"),
         SetupStep::Windows => "Windows",
     }
@@ -69,8 +70,8 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     mark(ui, top.cut_left(26.0).center(23.0, 23.0));
     top.cut_left(6.0);
     ui.icon_button(top.cut_right(30.0), g::CLOSE, tr("Close"), if step == SignIn { step.next() } else { Act::Close });
-    let steps = [Intro, Appearance, Panel, Music, Windows];
-    let index = steps.iter().position(|&s| s == step).unwrap_or(3);
+    let steps = [Intro, Appearance, Panel, Resources, Music, Windows];
+    let index = steps.iter().position(|&s| s == if step == SignIn { Music } else { step }).unwrap();
     ui.text(smooth_core::APP, top, 17., 800, c.text);
     ui.right(&format!("{}  {} / {}", tr("Step"), index + 1, steps.len()), top.inset(14., 0.), 12.5, 550, c.dim);
     a.cut_top(10.);
@@ -99,7 +100,8 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     if let Some(back) = match step {
         Appearance => Some(Intro),
         Panel => Some(Appearance),
-        Music => Some(Panel),
+        Resources => Some(Panel),
+        Music => Some(Resources),
         Windows => Some(Music),
         _ => None,
     } {
@@ -132,6 +134,7 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
             Intro => intro_height(a.w) + 140.0,
             Appearance => look_height(ui, a.w),
             Panel => panel_height(ui),
+            Resources => resources::height(a.w),
             Music => 366.0,
             Windows => 392.0,
             Splash | SignIn => unreachable!(),
@@ -146,6 +149,7 @@ pub fn body(ui: &mut Ui, step: SetupStep) {
         SetupStep::Intro => intro(ui, &mut area),
         SetupStep::Appearance => look(ui, &mut area),
         SetupStep::Panel => panel(ui, &mut area),
+        SetupStep::Resources => resources::draw(ui, area),
         SetupStep::Music => yandex(ui, &mut area),
         SetupStep::Windows => windows(ui, &mut area),
         SetupStep::Splash | SetupStep::SignIn => {}
@@ -215,7 +219,13 @@ fn liquid_height(ui: &Ui, width: f32) -> f32 {
 }
 
 fn look_height(ui: &Ui, width: f32) -> f32 {
-    let extra = if ui.st.cfg.look.glass == Glass::Liquid { 50. + if ui.st.setup_glass { liquid_height(ui, width) } else { 0. } } else { 0. };
+    let extra = if ui.st.cfg.general.resource_mode.opaque() {
+        56.
+    } else if ui.st.cfg.look.glass == Glass::Liquid {
+        50. + if ui.st.setup_glass { liquid_height(ui, width) } else { 0. }
+    } else {
+        0.
+    };
     354. + extra + if width < COMPACT_LOOK { 68. } else { 0. }
 }
 
@@ -296,7 +306,9 @@ fn look(ui: &mut Ui, a: &mut Rect) {
     }
     a.cut_top(10.);
     group(ui, a.cut_top(60.), "Material", &glass.map(|(v, l)| choice(l, cfg.look.glass, v, |c, t| c.look.glass = t)));
-    if cfg.look.glass == Glass::Liquid {
+    if cfg.general.resource_mode.opaque() {
+        ui.para(tr("This mode uses an opaque surface. Your glass settings are saved."), a.cut_top(56.), 13., ui.c.dim);
+    } else if cfg.look.glass == Glass::Liquid {
         a.cut_top(8.);
         let open = ui.st.setup_glass;
         ui.button(a.cut_top(35.), Some(if open { g::UP } else { g::DOWN }), tr("Glass options"), Kind::Normal, Act::SetupGlass);
@@ -403,7 +415,8 @@ fn yandex(ui: &mut Ui, a: &mut Rect) {
         a.cut_top(5.0);
         if on {
             for (key, label) in [("preload", "Load on hover"), ("home", "Show the star on the Home panel")] {
-                toggle(ui, a.cut_top(50.0), tr(label), "", m.option(key), Act::Mod(Action::Option(m.slot, key.into())));
+                let note = if key == "preload" { resources::preload_note(ui.st) } else { "" };
+                toggle(ui, a.cut_top(50.0), tr(label), note, m.option(key), Act::Mod(Action::Option(m.slot, key.into())));
                 a.cut_top(5.0);
             }
         }

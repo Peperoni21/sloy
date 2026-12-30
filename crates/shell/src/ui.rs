@@ -98,12 +98,21 @@ pub enum Role {
     Field,
 }
 
+/// Connect a setting in the scrolling list to the matching part of its preview.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PreviewTarget {
+    Quick(smooth_core::config::QuickItem),
+    Capsule(smooth_core::config::Island),
+    Today(&'static str),
+}
+
 #[derive(Clone)]
 pub struct Spot {
     pub r: Rect,
     pub act: Act,
     /// Right click.
     pub alt: Act,
+    pub preview: Option<PreviewTarget>,
     /// For screen readers.
     pub label: String,
     /// What it shows at the moment, also for them; may change while the button is held.
@@ -139,7 +148,7 @@ pub enum Drawn {
     Letter(String),
     Dot(Color),
     /// The mark of Start.
-    Mark,
+    Mark(smooth_core::config::StartIcon),
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -147,7 +156,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Mark(a), Drawn::Mark(b)) => a == b,
             _ => false,
         }
     }
@@ -157,6 +166,7 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    pub previews: Vec<(PreviewTarget, Rect)>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -169,6 +179,13 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+}
+
+impl Out {
+    pub fn preview_rect(&self, spot: &Spot) -> Option<Rect> {
+        let id = spot.preview?;
+        self.previews.iter().find(|(target, _)| *target == id).map(|(_, r)| *r)
+    }
 }
 
 pub struct Ui<'a, 'p> {
@@ -232,6 +249,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             r,
             act,
             alt: Act::None,
+            preview: None,
             label: label.into(),
             detail: String::new(),
             role: Role::Button,
@@ -285,7 +303,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
     pub fn liquid(&self) -> bool {
-        self.st.look.transparency && self.st.cfg.look.glass == smooth_core::config::Glass::Liquid
+        self.st.look.transparency && self.st.material() == smooth_core::config::Glass::Liquid
     }
 
     /// Liquid Glass uses a broad level indicator for brightness and sound.
@@ -438,12 +456,12 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
-pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
+pub fn draw_sprite(p: &Painter, st: &State, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
-        Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Letter(n) => letter(p, &st.pal, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
-        Drawn::Mark => crate::brand::mark(p, r.center(r.w * 0.9, r.h * 0.9), c),
+        Drawn::Mark(kind) => crate::brand::start(p, r, st, *kind),
     }
 }
 

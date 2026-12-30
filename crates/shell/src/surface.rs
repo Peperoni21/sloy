@@ -218,6 +218,7 @@ struct Live {
 struct StartMark {
     panes: [Layer; 3],
     open: bool,
+    prism: bool,
     height: f32,
 }
 
@@ -228,27 +229,62 @@ impl StartMark {
         for pane in &panes {
             children.InsertAtTop(&pane.visual)?;
         }
-        Ok(Self { panes, open: false, height: 0.0 })
+        Ok(Self { panes, open: false, height: 0.0, prism: false })
     }
 
     fn paint(&mut self, cx: &Cx, icon: Rect, size: Vector2) -> Result<()> {
+        let changed = self.prism;
+        self.prism = cx.st.cfg.look.start_icon == smooth_core::config::StartIcon::Prism;
         for (index, pane) in self.panes.iter().enumerate() {
             pane.paint(icon.w, icon.h, cx.scale * 2.0, |p| {
                 let r = p.area();
-                crate::brand::mark_layer(p, r.center(r.w * 0.9, r.h * 0.9), &cx.st.pal, index);
+                if !self.prism {
+                    crate::brand::mark_layer(p, r.center(r.w * 0.9, r.h * 0.9), &cx.st.pal, index);
+                } else if index == 0 {
+                    crate::brand::start(p, r, cx.st, cx.st.cfg.look.start_icon);
+                } else {
+                    crate::brand::sparkle(p, r, index);
+                }
             })?;
             pane.stretch()?;
             pane.visual.SetSize(size)?;
             pane.visual.SetCenterPoint(Vector3 { X: size.X * 0.5, Y: size.Y * 0.5, Z: 0.0 })?;
         }
         self.height = size.Y;
-        if self.open {
-            self.arrange(true, None, Duration::ZERO)?;
+        if changed && !self.prism {
+            for pane in &self.panes {
+                for (property, value) in [(h!("Scale.X"), 1.), (h!("RotationAngleInDegrees"), 0.), (h!("Offset.X"), 0.), (h!("Offset.Y"), 0.)] {
+                    go(&pane.visual, property, None, value, None, Duration::ZERO)?;
+                }
+            }
+        }
+        if self.open || self.prism || changed {
+            self.arrange(self.open, None, Duration::ZERO)?;
         }
         Ok(())
     }
 
     fn arrange(&mut self, open: bool, spring: Option<Spring>, stagger: Duration) -> Result<()> {
+        if self.prism {
+            // Two facets leave the cut in the top tile. Reversing the motion
+            // retargets the same visuals without a UI timer or bitmap redraws.
+            for (i, pane) in self.panes.iter().enumerate() {
+                let delay = if open { stagger * i as u32 } else { Duration::ZERO };
+                let (x, y, angle, zoom) = match (i, open) {
+                    (0, true) => (0., -0.045, -9., 1.04),
+                    (0, false) => (0., 0., 0., 1.),
+                    (1, true) => (0.33, -0.34, 90., 1.),
+                    (_, true) => (-0.38, 0.12, -135., 1.),
+                    (_, false) => (0., -0.2, 0., 0.),
+                };
+                scale(&pane.visual, None, zoom, spring, delay)?;
+                go(&pane.visual, h!("Offset.X"), None, x * self.height, spring, delay)?;
+                go(&pane.visual, h!("Offset.Y"), None, y * self.height, spring, delay)?;
+                go(&pane.visual, h!("RotationAngleInDegrees"), None, angle, spring, delay)?;
+            }
+            self.open = open;
+            return Ok(());
+        }
         // Flatten each diamond just enough to expose two clear gaps while
         // keeping the outer tips inside the original icon at every DPI.
         for (i, pane) in self.panes.iter().enumerate() {
@@ -292,6 +328,7 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
+    preview: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -325,6 +362,7 @@ impl Page {
             size: Rect::default(),
             body: None,
             hover: None,
+            preview: None,
             ring: None,
             focus: None,
             caret: None,
@@ -385,7 +423,7 @@ impl Page {
         if resized {
             self.finish_reveal(glass)?;
         }
-        let light = *w == What::Music && !cx.motion.reduced && cx.st.look.transparency && cx.st.cfg.look.glass != smooth_core::config::Glass::Solid;
+        let light = *w == What::Music && !cx.motion.reduced && cx.st.look.transparency && cx.st.material() != smooth_core::config::Glass::Solid;
         if !light {
             self.reflection = None;
         } else if resized || self.reflection.is_none() {
@@ -405,7 +443,7 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.preview.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
@@ -580,7 +618,7 @@ impl Page {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
-                        if s.draw == Drawn::Mark {
+                        if matches!(s.draw, Drawn::Mark(_)) {
                             live.mark = Some(Box::new(StartMark::new(cx, &l.visual)?));
                         }
                         holder.Children()?.InsertAtTop(&l.visual)?;
@@ -598,7 +636,7 @@ impl Page {
                             let more = if s.magnify { 2.0 } else { 1.0 };
                             l.paint(s.r.w, s.r.h, k * more, |p| {
                                 let a = p.area();
-                                draw_sprite(p, &cx.st.pal, &s.draw, a)
+                                draw_sprite(p, cx.st, &s.draw, a)
                             })?;
                             l.stretch()?;
                         }
@@ -607,7 +645,7 @@ impl Page {
                     }
                     if fresh {
                         // The mark presses towards its centre, apps towards the screen edge.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if matches!(s.draw, Drawn::Mark(_)) { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -787,7 +825,26 @@ impl Page {
         })
     }
 
+    // Keep the preview outline in the fixed part of the window. Moving it
+    // requires no new bitmap, even during scrolling or key navigation.
+    fn preview(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+        let k = cx.scale;
+        let duration = cx.motion.content_in().mul_f32(0.6);
+        if let Some(r) = p.and_then(|p| self.out.preview_rect(self.spot(p)?)) {
+            if self.preview.is_none() {
+                let f = Frame::new(cx.gfx, (self.size.w, self.size.h), (2. * k).round(), cx.st.pal.accent)?;
+                self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
+                self.preview = Some(f);
+            }
+            self.preview.as_ref().unwrap().go(px(r, k), 10. * k, cx.motion.follow(), duration)?;
+        } else if let Some(f) = &self.preview {
+            f.hide(duration)?;
+        }
+        Ok(())
+    }
+
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+        self.preview(cx, p)?;
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
@@ -797,39 +854,32 @@ impl Page {
                 f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
             })
         };
-        let mut done = [false; 2];
-        match glow {
-            Some((Place::Chrome(_), r, q)) => {
-                if self.hover.is_none() {
-                    let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
-                    self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
-                    self.hover = Some(f);
-                }
-                let f = self.hover.as_ref().unwrap();
-                let r = px(r, k);
-                f.go(r, q * k, near(f, r), time)?;
-                done[0] = true;
+        if let Some((Place::Chrome(_), r, q)) = glow {
+            if self.hover.is_none() {
+                let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
+                self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
+                self.hover = Some(f);
             }
-            Some((Place::Body(_), r, q)) => {
-                if let Some(b) = &self.body {
-                    let r = px(r, k);
-                    b.hover.go(r, q * k, near(&b.hover, r), time)?;
-                    done[1] = true;
-                }
-            }
-            None => {}
-        }
-        if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
+            let f = self.hover.as_ref().unwrap();
+            let r = px(r, k);
+            f.go(r, q * k, near(f, r), time)?;
+        } else if let Some(f) = &self.hover {
             f.hide(time)?;
         }
-        if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {
-            b.hover.hide(time)?;
+        if let Some(b) = &self.body {
+            if let Some((Place::Body(_), r, q)) = glow {
+                let r = px(r, k);
+                b.hover.go(r, q * k, near(&b.hover, r), time)?;
+            } else {
+                b.hover.hide(time)?;
+            }
         }
         Ok(())
     }
 
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
+        self.preview(cx, p)?;
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
@@ -914,7 +964,13 @@ impl Page {
             zoom(&button.visual, Some(0.78), 1., time.mul_f32(0.85))?;
         }
         self.root.Children()?.InsertAtTop(&button.visual)?;
-        let light = glass.pin_light(pal.accent, cx.scale, time)?;
+        let light = if cx.st.flat() {
+            let empty = cx.gfx.compositor.CreateShapeVisual()?;
+            glass.above.Children()?.InsertAtTop(&empty)?;
+            empty
+        } else {
+            glass.pin_light(pal.accent, cx.scale, time)?
+        };
         self.pin = Some((light, button));
         Ok(())
     }

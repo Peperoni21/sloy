@@ -23,6 +23,32 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 
+#[cfg(test)]
+mod benchmark;
+
+fn between_capsules(row: impl Iterator<Item = Rect>, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
+    for r in row.filter(|r| y >= r.y - 2. && y <= r.bottom() + 2.) {
+        if r.right() <= x {
+            left = left.max(r.right());
+        } else if r.x >= x {
+            right = right.min(r.x);
+        } else {
+            return None;
+        }
+    }
+    (left.is_finite() && right.is_finite() && right > left).then_some((left, right))
+}
+
+#[test]
+fn gap_light_never_extends_beyond_the_row() {
+    let row = [rect(0., 8., 42., 40.), rect(50., 12., 84., 32.)];
+    assert_eq!(between_capsules(row.into_iter(), 46., 24.), Some((42., 50.)));
+    assert_eq!(between_capsules(row.into_iter(), 46., 62.), None);
+    assert_eq!(between_capsules(row.into_iter(), 136., 24.), None);
+    assert_eq!(between_capsules(row.into_iter(), -1., 24.), None);
+}
+
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
@@ -60,7 +86,8 @@ pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Player | What::Music | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home(i) => Some(*i),
+        What::Player | What::Music | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         What::Widget(i @ Island::Mod(_)) => Some(*i),
         _ => None,
@@ -148,12 +175,17 @@ pub struct Shown {
 
 #[derive(Clone)]
 pub struct Pinned {
+    pub desktop: bool,
     pub slot: Slot,
     pub panel: Panel,
     pub rect: Rect,
 }
 
 impl Shown {
+    pub fn settings_pin(&self) -> Option<&Pinned> {
+        self.pinned.iter().find(|p| matches!(p.panel.what, What::Settings(_)))
+    }
+
     pub fn pin_for(&self, what: &What) -> Option<&Pinned> {
         self.pinned.iter().find(|p| p.panel.what == *what)
     }
@@ -168,16 +200,20 @@ impl Shown {
         if panel.monitor != ctx.monitor || self.pin_for(&panel.what).is_some() {
             return None;
         }
-        match panel.what {
-            What::Widget(i) if i != Island::Apps => {}
-            What::Music | What::Player | What::Weather => {}
+        let rect = match panel.what {
+            // A sheet already clears the bar. Keep the point under the pointer,
+            // even if a small screen leaves no empty space beside other pins.
+            What::Settings(_) if self.settings_pin().is_none() => current,
+            What::Widget(Island::Apps) => return None,
+            What::Widget(_) | What::Music | What::Player | What::Weather => {
+                let others = self.pinned.iter().filter(|p| p.panel.monitor == ctx.monitor).map(|p| p.rect);
+                layout::detached(st, ctx, current, others)?
+            }
             _ => return None,
-        }
-        let others = self.pinned.iter().filter(|p| p.panel.monitor == ctx.monitor).map(|p| p.rect);
-        let rect = layout::detached(st, ctx, current, others)?;
+        };
         let id = (0..).find(|&id| self.pinned.iter().all(|p| p.slot != Slot::Pinned(id)))?;
         let slot = Slot::Pinned(id);
-        self.pinned.push(Pinned { slot, panel: self.panel.take()?, rect });
+        self.pinned.push(Pinned { slot, panel: self.panel.take()?, rect, desktop: false });
         Some(slot)
     }
 }
@@ -227,6 +263,43 @@ fn panel_drop(target: Shape, scale: f32) -> Shape {
     Shape { rect: target.rect.center(w, h), radius: w.min(h) / 2. }
 }
 
+struct DesktopLayer {
+    show: isize,
+    input: isize,
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+    slots: Vec<Slot>,
+    mask: Vec<win::RoundBox>,
+}
+
+impl DesktopLayer {
+    fn new(gfx: &Gfx, m: &Monitor) -> Result<Self> {
+        let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
+        let create = || -> Result<Self> {
+            let c = &gfx.compositor;
+            let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+            let root = c.CreateContainerVisual()?;
+            target.SetRoot(&root)?;
+            win::lower_pair(show, input);
+            win::visible(show, true);
+            win::visible(input, true);
+            win::lower_pair(show, input);
+            Ok(Self { show, input, _target: target, root, slots: vec![], mask: vec![] })
+        };
+        create().inspect_err(|_| {
+            win::destroy(input);
+            win::destroy(show);
+        })
+    }
+}
+
+impl Drop for DesktopLayer {
+    fn drop(&mut self) {
+        win::destroy(self.input);
+        win::destroy(self.show);
+    }
+}
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -238,6 +311,7 @@ pub struct Overlay {
     /// The islands, and what opens above them.
     bars: ContainerVisual,
     pins: ContainerVisual,
+    desktop: Option<DesktopLayer>,
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
@@ -246,6 +320,7 @@ pub struct Overlay {
     liquid_wall: Option<Rc<Bitmap>>,
     liquid_retry: Option<Instant>,
     release_liquid: Option<Instant>,
+    gap_cursor: Option<((i32, i32), Instant)>,
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -317,6 +392,7 @@ impl Overlay {
             _target: target,
             bars,
             pins,
+            desktop: None,
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
@@ -325,6 +401,7 @@ impl Overlay {
             liquid_wall: None,
             liquid_retry: None,
             release_liquid: None,
+            gap_cursor: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -388,7 +465,7 @@ impl Overlay {
     /// Liquid keeps the native live brush underneath as a fallback. Only a
     /// completed shader frame replaces it. Menus retain their extra frost.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let liquid = !solid && st.cfg.look.glass == smooth_core::config::Glass::Liquid;
+        let liquid = !solid && st.material() == smooth_core::config::Glass::Liquid;
         self.wall = None;
         self.liquid_wall = wall.filter(|_| liquid).cloned();
         if self.liquid.is_some() || st.cfg.bar.order.iter().any(|i| st.bar_island(self.m.id, *i) && st.bar_background(self.m.id, *i)) {
@@ -397,6 +474,7 @@ impl Overlay {
             self.liquid_retry = None;
         }
         let backdrop = match wall {
+            _ if st.flat() => Backdrop::Flat,
             _ if solid => Backdrop::Solid,
             _ if liquid => Backdrop::Live,
             Some(b) => {
@@ -478,6 +556,11 @@ impl Overlay {
     /// Move the existing composition tree, including scroll position and any
     /// running WebView, out of the bar or popover before laying the row out.
     fn take_widget(&mut self, what: &What) -> Result<Option<Surface>> {
+        if self.sheet.as_ref().is_some_and(|s| s.what == *what) {
+            let s = self.sheet.take().unwrap();
+            self.panels.Children()?.Remove(&s.glass.root)?;
+            return Ok(Some(s));
+        }
         if self.pop.as_ref().is_some_and(|s| s.what == *what) {
             let s = self.pop.take().unwrap();
             self.pop_origin = None;
@@ -494,17 +577,29 @@ impl Overlay {
         Ok(Some(s))
     }
 
+    pub fn owns_input(&self, h: isize) -> bool {
+        h == self.input || self.desktop.as_ref().is_some_and(|d| d.input == h)
+    }
+    pub fn input_for(&self, slot: Slot) -> isize {
+        self.desktop.as_ref().filter(|d| d.slots.contains(&slot)).map_or(self.input, |d| d.input)
+    }
+
     fn sync_pinned(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let monitor = self.m.id;
         let local = shown.pinned.iter().filter(|p| p.panel.monitor == monitor);
         for index in (0..self.pinned.len()).rev() {
             let (slot, s) = &self.pinned[index];
-            if local.clone().any(|p| p.slot == *slot && p.panel.what == s.what) {
+            if local.clone().any(|p| p.slot == *slot && (p.panel.what == s.what || matches!((&p.panel.what, &s.what), (What::Settings(_), What::Settings(_))))) {
                 continue;
             }
-            let (_, s) = self.pinned.remove(index);
+            let (slot, s) = self.pinned.remove(index);
+            if let Some(d) = self.desktop.as_mut().filter(|d| d.slots.contains(&slot)) {
+                d.root.Children()?.Remove(&s.glass.root)?;
+                d.slots.retain(|v| *v != slot);
+                continue;
+            }
             self.pins.Children()?.Remove(&s.glass.root)?;
-            if motion.reduced {
+            if motion.reduced || matches!(s.what, What::Settings(_)) {
                 continue;
             }
             let owner = match s.what {
@@ -546,7 +641,36 @@ impl Overlay {
             self.pins.Children()?.InsertAtTop(&s.glass.root)?;
             self.pinned.push((pin.slot, s));
         }
+        for (slot, s) in &self.pinned {
+            let low = shown.pinned.iter().any(|p| p.slot == *slot && p.desktop);
+            let was = self.desktop.as_ref().is_some_and(|d| d.slots.contains(slot));
+            if was == low {
+                continue;
+            }
+            if self.desktop.is_none() {
+                self.desktop = Some(DesktopLayer::new(&self.gfx, &self.m)?);
+            }
+            let d = self.desktop.as_mut().unwrap();
+            let (from, to) = if low { (&self.pins, &d.root) } else { (&d.root, &self.pins) };
+            from.Children()?.Remove(&s.glass.root)?;
+            to.Children()?.InsertAtTop(&s.glass.root)?;
+            if low {
+                d.slots.push(*slot);
+            } else {
+                d.slots.retain(|v| v != slot);
+            }
+        }
+        // Keep the old HWND until hosted WebViews have been reparented by sync_web_at.
+        if let Some(d) = self.desktop.as_ref().filter(|d| d.slots.is_empty()) {
+            win::visible(d.show, false);
+            win::visible(d.input, false);
+        }
         Ok(())
+    }
+    pub fn release_empty_desktop(&mut self) {
+        if self.desktop.as_ref().is_some_and(|d| d.slots.is_empty()) {
+            self.desktop = None;
+        }
     }
 
     /// Bring everything on this screen in line with the state.
@@ -1036,7 +1160,19 @@ impl Overlay {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain(self.pinned.iter().map(|b| &b.1)).chain([&self.pop, &self.sheet, &self.player, &self.menu].into_iter().flatten()) {
+        let mut low = Vec::new();
+        for (slot, s) in &self.pinned {
+            let r = px(s.rect, k);
+            let boxes = if self.input_for(*slot) == self.input { &mut v } else { &mut low };
+            boxes.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+        }
+        if let Some(d) = &mut self.desktop {
+            if low != d.mask {
+                win::region(d.input, &low);
+                d.mask = low;
+            }
+        }
+        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.player, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
@@ -1108,6 +1244,7 @@ impl Overlay {
         let panels = [(Slot::Menu, &self.menu), (Slot::Sheet, &self.sheet), (Slot::Player, &self.player), (Slot::Pop, &self.pop)];
         let bars = |resting| self.bar.iter().filter(move |(i, f)| self.side.shows(*i) && matches!(f.what, What::Island(_)) == resting).map(|(i, f)| (Slot::Bar(*i), f));
         let pins = self.pinned.iter().rev().map(|(slot, s)| (*slot, s));
+        let pins = pins.clone().filter(|(slot, _)| self.input_for(*slot) == self.input).chain(pins.filter(|(slot, _)| self.input_for(*slot) != self.input));
         panels.into_iter().filter_map(|(slot, f)| Some((slot, f.as_ref()?))).chain(bars(false)).chain(bars(true)).chain(pins)
     }
 
@@ -1329,6 +1466,13 @@ impl Overlay {
     /// For games: not even the thread at the edge stays.
     pub fn vanish(&self, gone: bool) {
         win::visible(self.input, !gone);
+        if let Some(d) = &self.desktop {
+            win::visible(d.show, !gone);
+            win::visible(d.input, !gone);
+            if !gone {
+                win::lower_pair(d.show, d.input);
+            }
+        }
     }
 
     pub fn liquid_warning(&self) -> Option<&'static str> {
@@ -1403,8 +1547,36 @@ impl Overlay {
     }
 
     /// Finish what was scheduled. Returns when to look again.
-    pub fn tick(&mut self, now: Instant, st: &State, awake: bool, pointer: Option<(f32, f32)>) -> Option<Instant> {
+    /// The gaps are click-through. Windows sends WM_MOUSELEAVE as soon as the
+    /// pointer enters one. Continue tracking the light only, never hit-testing.
+    pub fn left_input(&mut self) {
+        if self.liquid.is_some() {
+            self.gap_cursor = Some((smooth_platform::util::cursor(), Instant::now()));
+        }
+    }
+
+    fn gap_light(&mut self, now: Instant) -> Option<((f32, f32), Instant)> {
+        let (old, changed) = self.gap_cursor.take()?;
+        let engine = self.liquid.as_mut()?;
+        let at = smooth_platform::util::cursor();
+        let (x, y) = ((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32);
+        let row = self.bar.iter().filter(|(i, s)| self.side.shows(*i) && !s.glass.bare() && matches!(s.what, What::Island(_))).map(|(_, s)| s.rect);
+        let (left, right) = between_capsules(row, x / self.scale, y / self.scale)?;
+        engine.bridge_gap(left * self.scale, right * self.scale);
+        let changed = if at == old { changed } else { now };
+        self.gap_cursor = Some((at, changed));
+        let ms = if now.duration_since(changed) < Duration::from_millis(160) { 16 } else { 150 };
+        Some(((x, y), now + Duration::from_millis(ms)))
+    }
+
+    pub fn tick(&mut self, now: Instant, st: &State, awake: bool, mut pointer: Option<(f32, f32)>) -> Option<Instant> {
         let mut next: Option<Instant> = None;
+        if pointer.is_some() || !awake || !st.animations() {
+            self.gap_cursor = None;
+        } else if let Some((pos, check)) = self.gap_light(now) {
+            pointer = Some(pos);
+            next = Some(check);
+        }
         let mut soon = |t: Option<Instant>| {
             if let Some(t) = t {
                 next = Some(next.map_or(t, |n| n.min(t)));
@@ -1449,6 +1621,9 @@ impl Overlay {
         next
     }
     pub fn raise(&self) {
+        if let Some(d) = &self.desktop {
+            win::lower_pair(d.show, d.input);
+        }
         if self.side != Side::Gone {
             win::raise(self.show);
             win::raise(self.input);
@@ -1507,7 +1682,7 @@ mod tests {
             let (slot, place) = s.hit(&st, r.cx(), r.cy()).unwrap();
             assert_eq!(slot, apps);
             assert!(matches!(s.spot(slot, place.unwrap()).unwrap().0.act, Act::App(_)));
-            for what in [What::Home, What::Quick(Quick::Main), What::Music] {
+            for what in [What::Home(Island::Status), What::Home(Island::Pill), What::Quick(Quick::Main), What::Music] {
                 shown.panel = Some(Panel { what: what.clone(), monitor: 1, from: r });
                 s.refresh(&st, motion, &shown, views::topic::VIEW)?;
                 s.tick(Instant::now(), &st, true, None);
@@ -2055,14 +2230,14 @@ mod tests {
     }
 
     #[test]
-    fn only_widget_panels_detach_and_each_keeps_its_place() {
+    fn widgets_and_a_single_settings_sheet_can_detach() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let st = State::new(Default::default(), look);
         let ctx = Ctx { apps: 0, monitor: 2, w: 1440., h: 900. };
         let mut shown = Shown::default();
         let from = rect(40., 850., 100., 40.);
         let r = rect(8., 428., 340., 420.);
-        for what in [What::Island(Island::Cpu), What::Widget(Island::Apps), What::Windows("test".into()), What::Settings(Page::Look), What::Switcher] {
+        for what in [What::Island(Island::Cpu), What::Widget(Island::Apps), What::Windows("test".into()), What::Switcher] {
             shown.panel = Some(Panel { what: what.clone(), monitor: 2, from });
             assert!(shown.detach(&st, ctx, r).is_none());
             assert_eq!(shown.panel.as_ref().unwrap().what, what);
@@ -2081,6 +2256,12 @@ mod tests {
             assert!(pin.rect.x >= first.rect.right() || pin.rect.bottom() <= first.rect.y);
             assert!(pin.rect.right() <= ctx.w && pin.rect.y >= 0.);
         }
+        let sheet = layout::settings_rect(&st, ctx, (948., 696.));
+        shown.panel = Some(Panel { what: What::Settings(Page::Bar), monitor: 2, from });
+        assert!(shown.detach(&st, ctx, sheet).is_some());
+        assert_eq!(shown.settings_pin().unwrap().rect, sheet);
+        shown.panel = Some(Panel { what: What::Settings(Page::General), monitor: 2, from });
+        assert!(shown.detach(&st, ctx, sheet).is_none());
     }
 
     #[test]
@@ -2105,10 +2286,11 @@ mod tests {
             st.cfg.bar.floating_panels = floating;
             assert_eq!(grows_from(&st, 0, &What::Start), None);
             assert!(!in_the_middle(&What::Start));
-            for what in [What::Music, What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Music, What::Home(Island::Pill), What::Player, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, 0, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, 0, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
+            assert_eq!(grows_from(&st, 0, &What::Home(Island::Status)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, 0, &What::Widget(Island::Github)), None);
         }
     }

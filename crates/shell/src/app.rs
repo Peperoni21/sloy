@@ -29,6 +29,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+pub mod resources;
 mod spaces;
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
@@ -42,6 +43,7 @@ pub enum Tick {
     Mods,
     Second,
     Stats,
+    Resources,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -460,6 +462,7 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        let recording = self.st.resources.begin_frame();
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -484,11 +487,12 @@ impl App {
         let warning = self.screens.iter().find_map(Overlay::liquid_warning);
         if self.st.liquid_warning != warning {
             self.st.liquid_warning = warning;
-            if matches!(self.panel(), Some(What::Settings(Page::Effects) | What::Welcome(SetupStep::Appearance | SetupStep::Panel))) {
+            if self.shown.showing(&What::Settings(Page::Effects)) || matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel))) {
                 self.dirty |= topic::VIEW;
                 next = Some(now);
             }
         }
+        self.st.resources.end_frame(recording);
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
@@ -516,6 +520,9 @@ impl App {
         self.sync_music();
         self.sync_mod_panels();
         self.sync_mod_web();
+        for screen in &mut self.screens {
+            screen.release_empty_desktop();
+        }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
         if std::mem::take(&mut self.reveal) {
@@ -544,7 +551,7 @@ impl App {
         let visible = |i| self.shown.showing(&What::Widget(i)) || self.visible && self.game.is_none() && self.screens.iter().any(|s| s.side.shows(i) && s.island(i).is_some());
         let disks = visible(Island::Disk);
         let disk_activity = disks
-            && (self.screens.iter().any(|s| s.island(Island::Disk).is_some() && self.st.bar_on(s.m.id).disk == smooth_core::config::DiskShows::Activity)
+            && (self.screens.iter().any(|s| s.side.shows(Island::Disk) && s.island(Island::Disk).is_some() && self.st.bar_on(s.m.id).disk == smooth_core::config::DiskShows::Activity)
                 || self.shown.showing(&What::Widget(Island::Disk)));
         os::stats::Measures { cpu: visible(Island::Cpu), memory: visible(Island::Memory), disks, disk_activity, network: visible(Island::Network) }
     }
@@ -553,7 +560,7 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && self.game.is_none() && self.screens.iter().any(|s| s.side == Side::Here);
         // The layout code can be the only thing in Status, so poll even before the first code arrives.
-        let preview = matches!(self.panel(), Some(What::Settings(Page::Look) | What::Welcome(SetupStep::Appearance | SetupStep::Panel)));
+        let preview = self.shown.showing(&What::Settings(Page::Look)) || matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel)));
         if (preview || bar) && self.screens.iter().any(|s| self.st.bar_island(s.m.id, Island::Status) && self.st.bar_on(s.m.id).shows(BarPart::Language)) {
             if !self.waiting(Tick::InputLanguage) {
                 self.after(Tick::InputLanguage, 0);
@@ -573,10 +580,17 @@ impl App {
         } else if self.sampling != want {
             self.after(Tick::Stats, 0);
         } else if !self.waiting(Tick::Stats) {
-            self.after(Tick::Stats, if widget { 1000 } else { 2000 });
+            let ms = if widget {
+                1000
+            } else if want.capacity_only() {
+                os::stats::CAPACITY_MS
+            } else {
+                self.st.cfg.general.resource_mode.counter_ms()
+            };
+            self.after(Tick::Stats, ms);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.st.side_by_side || self.panel() == Some(&What::Home) || self.shown.showing(&What::Player);
+        let home = self.st.side_by_side || matches!(self.panel(), Some(What::Home(_))) || self.shown.showing(&What::Player);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -608,6 +622,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Resources => self.sample_resources(),
             Tick::Mods => self.poll_mods(),
             Tick::InputLanguage => {
                 if let Some(id) = util::input_language_id().filter(|id| Some(*id) != self.input_language_id) {
@@ -634,7 +649,7 @@ impl App {
                     }
                     self.dirty |= topic::TIMER;
                 }
-                if self.st.side_by_side || self.panel() == Some(&What::Home) || self.shown.showing(&What::Player) {
+                if self.st.side_by_side || matches!(self.panel(), Some(What::Home(_))) || self.shown.showing(&What::Player) {
                     self.dirty |= topic::POSITION;
                 }
             }
@@ -668,12 +683,12 @@ impl App {
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Windows => {
-                self.windows();
+                self.update_tasks(self.lister.list());
                 self.look_around();
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
-                    let ours = self.screens.iter().any(|s| s.input == p.holder);
+                    let ours = self.screens.iter().any(|s| s.owns_input(p.holder));
                     if ours && wins::foreground() == p.holder && self.shown.panel.is_none() && wins::exists(p.before) {
                         wins::activate(p.before);
                     }
@@ -792,6 +807,8 @@ impl App {
             Tick::MusicFold => self.advance_music_fold(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
+                    self.st.welcome_art.take();
+                    self.st.preview_art.take();
                     self.thin_out();
                     self.gfx.trim();
                     util::give_back();
@@ -807,7 +824,7 @@ impl App {
     fn event(&mut self, e: Ev) {
         match e {
             Ev::Active(h, on) => {
-                if !self.screens.iter().any(|s| s.input == h) {
+                if !self.screens.iter().any(|s| s.owns_input(h)) {
                     return;
                 }
                 self.active = on;
@@ -934,7 +951,7 @@ impl App {
         let holder = wins::foreground();
         self.passing = Some(Passing { holder, before: self.before, known });
         // Started from the bar, the keyboard is with another program, where somebody may go on typing.
-        let ours = self.screens.iter().any(|s| s.input == holder);
+        let ours = self.screens.iter().any(|s| s.owns_input(holder));
         self.later(Tick::Passing, if ours { 15_000 } else { 5000 });
         wins::let_forward();
     }
@@ -985,7 +1002,7 @@ impl App {
     /// Another window came to the front.
     fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
-        if self.screens.iter().any(|s| s.input == h) || h == 0 {
+        if self.screens.iter().any(|s| s.owns_input(h)) || h == 0 {
             return;
         }
         if self.st.active != h {
@@ -1001,6 +1018,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::ResourceSample(at, sample) => self.resource_sample(at, sample),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1285,10 +1303,10 @@ impl App {
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
+        !self.st.look.transparency || self.st.material() == Glass::Solid
     }
     fn wallpaper_glass(&self) -> bool {
-        matches!(self.st.cfg.look.glass, Glass::Wallpaper | Glass::Liquid) || (self.st.cfg.look.glass == Glass::Live && !util::win11())
+        matches!(self.st.material(), Glass::Wallpaper | Glass::Liquid) || (self.st.material() == Glass::Live && !util::win11())
     }
     pub fn restyle(&mut self) {
         self.cancel_music_fold();
@@ -1302,7 +1320,7 @@ impl App {
     }
     pub fn wallpaper(&mut self) {
         self.wall_request += 1;
-        let mode = self.st.cfg.look.glass;
+        let mode = self.st.material();
         let v = if !self.solid() && self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         jobs::wallpaper(&self.link, main, v, self.wall_request, mode == Glass::Liquid);
@@ -1373,7 +1391,7 @@ impl App {
         // The shell itself may have started while CS2 owned the display.
         let before = self.before;
         let setup = self.shown.panel.as_ref().filter(|p| matches!(p.what, What::Welcome(_))).cloned();
-        let start = self.panel() == Some(&What::Start) && wins::cs2_window(before) && self.screens.iter().any(|s| s.input == front);
+        let start = self.panel() == Some(&What::Start) && wins::cs2_window(before) && self.screens.iter().any(|s| s.owns_input(front));
         self.start_over();
         if start && !self.screens.is_empty() {
             self.open(What::Start, Some(self.here()), None);
@@ -1392,6 +1410,10 @@ impl App {
             let screen = self.screens.iter().find(|s| s.m.id == p.panel.monitor).unwrap_or(main);
             p.panel.monitor = screen.m.id;
             let size = crate::views::size(&self.st, &self.gfx.shared, screen.ctx, &p.panel.what);
+            if matches!(p.panel.what, What::Settings(_)) {
+                p.rect = crate::layout::settings_rect(&self.st, screen.ctx, size);
+                continue;
+            }
             let start = crate::layout::popover(&self.st, screen.ctx, p.rect.scale(ratio), size);
             let occupied = placed.iter().filter(|o| o.panel.monitor == screen.m.id).map(|o| o.rect);
             p.rect = crate::layout::detached(&self.st, screen.ctx, start, occupied).unwrap_or(start);
@@ -1558,13 +1580,28 @@ impl App {
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
     }
 
-    /// Read the list of windows and match them with apps.
+    /// Catalog, shortcut, pin and order changes always require a fresh match.
     pub fn windows(&mut self) {
         let list = self.lister.list();
+        self.match_tasks(&list);
+        self.apply_windows(list);
+    }
+
+    /// Shell events often change only a title, minimization or monitor.
+    /// Window order still matters for grouping and cycling through a task.
+    fn update_tasks(&mut self, list: Vec<wins::Win>) {
+        let same = list.len() == self.st.wins.len() && list.iter().zip(&self.st.wins).all(|(a, b)| a.hwnd == b.hwnd && a.pid == b.pid && a.aumid == b.aumid && a.exe == b.exe);
+        if !same {
+            self.match_tasks(&list);
+        }
+        self.apply_windows(list);
+    }
+
+    fn match_tasks(&mut self, list: &[wins::Win]) {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
-        for w in &list {
+        for w in list {
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
             let id = own.or_else(app).unwrap_or_else(|| {
@@ -1592,11 +1629,18 @@ impl App {
                 jobs::describe(&self.link, id.clone());
             }
         }
-        if tasks != st.tasks || list != st.wins {
+        if tasks != st.tasks {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
-        (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        (st.owner, st.tasks) = (owner, tasks);
+    }
+
+    fn apply_windows(&mut self, list: Vec<wins::Win>) {
+        if self.st.wins != list {
+            self.dirty |= topic::APPS;
+            self.st.wins = list;
+        }
         self.activated();
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
@@ -1689,7 +1733,7 @@ impl App {
                 covered.push(s.m.id);
             }
         }
-        let game = if self.st.cfg.games.step_aside && !covered.is_empty() && !self.screens.iter().any(|s| s.input == front) {
+        let game = if self.st.cfg.games.step_aside && !covered.is_empty() && !self.screens.iter().any(|s| s.owns_input(front)) {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
             let full = wins::fullscreen(front).is_some();
             if full && (wins::is_cs2(&exe) || exe.is_empty() && wins::cs2_window(front)) {
@@ -1819,6 +1863,12 @@ impl App {
     fn set_panel(&mut self, panel: Option<Panel>) -> Option<Panel> {
         let watching = self.panel() == Some(&What::Quick(Quick::Bluetooth));
         let previous = std::mem::replace(&mut self.shown.panel, panel);
+        if resources::is_comparison(self.panel()) {
+            self.measure_resources();
+        } else if !self.comparing_resources() && resources::is_comparison(previous.as_ref().map(|p| &p.what)) {
+            self.cancel(Tick::Resources);
+            self.st.resources = Default::default();
+        }
         let now = self.panel() == Some(&What::Quick(Quick::Bluetooth));
         if watching != now {
             let _ = self.to.net.send(net::Cmd::WatchBluetooth(now));
@@ -1841,6 +1891,34 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if let What::Settings(page) = what {
+            if let Some(pin) = self.shown.settings_pin() {
+                let (slot, id, was) = (pin.slot, pin.panel.monitor, pin.panel.what.clone());
+                if self.panel().is_some() {
+                    self.close(false);
+                } else {
+                    self.close_menu();
+                }
+                self.set_field(None);
+                self.show_focus(None);
+                self.st.monitor = id;
+                let Some(pin) = self.shown.pinned.iter_mut().find(|p| p.slot == slot) else { return };
+                pin.panel.what = what.clone();
+                if page == Page::Resources {
+                    self.measure_resources();
+                } else if resources::is_comparison(Some(&was)) {
+                    self.cancel(Tick::Resources);
+                    self.st.resources = Default::default();
+                }
+                if !self.run.hands_off {
+                    if let Some(s) = self.screen(id) {
+                        win::focus(s.input_for(slot));
+                    }
+                }
+                self.dirty |= topic::VIEW;
+                return;
+            }
+        }
         if self.shown.pin_for(&what).is_some() {
             self.close(false);
             return;
@@ -1869,9 +1947,9 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather => Island::Status,
             What::Start | What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
+            _ => crate::overlay::panel_owner(&what).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
@@ -1893,6 +1971,9 @@ impl App {
             self.st.editing_display = None;
         }
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.st.from_connections = self.panel() == Some(&What::Quick(Quick::Connections)) && matches!(what, What::Quick(Quick::Wifi | Quick::Bluetooth));
+        }
         let was = std::mem::take(&mut self.soft);
         self.set_panel(Some(Panel { what: what.clone(), monitor, from: from.unwrap_or_default() }));
         self.passing = None;
@@ -1911,7 +1992,7 @@ impl App {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
-                    if !self.screens.iter().any(|s| s.input == front) {
+                    if !self.screens.iter().any(|s| s.owns_input(front)) {
                         self.before = front;
                     }
                     win::focus(h);
@@ -1931,6 +2012,12 @@ impl App {
         self.dirty |= topic::VIEW;
     }
     pub fn toggle_side_panels(&mut self) {
+        if let Some(pin) = self.shown.pin_for(&What::Settings(Page::Look)) {
+            // The preview group has its own layout. Return the sheet to it.
+            let (slot, id) = (pin.slot, pin.panel.monitor);
+            self.close_pinned(slot);
+            self.open(What::Settings(Page::Look), Some(id), None);
+        }
         if self.panel() != Some(&What::Settings(Page::Look)) {
             return;
         }
@@ -1962,7 +2049,7 @@ impl App {
     fn prepare(&mut self, w: &What) {
         self.st.side_by_side = false;
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home | What::Player) || self.shown.pin_for(&What::Player).is_some();
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home(_) | What::Player) || self.shown.pin_for(&What::Player).is_some();
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -1981,7 +2068,9 @@ impl App {
                 self.st.intro_started = Some(Instant::now());
                 self.after(Tick::SetupAnimation, 0);
             }
-            What::Home => {
+            What::Home(_) => {
+                self.st.tab = self.st.cfg.home.first_tab().unwrap_or_default();
+                self.st.agenda_open = false;
                 self.st.day = self.st.today();
                 self.st.calendar_page = None;
                 self.st.now = util::local_now();
@@ -1995,7 +2084,8 @@ impl App {
                             self.after(Tick::Rescan, 0);
                         }
                     }
-                    Quick::Main => {
+                    Quick::Main | Quick::Connections => {
+                        self.forget_password();
                         let _ = self.to.net.send(net::Cmd::ScanBluetooth);
                     }
                     _ => {}
@@ -2016,6 +2106,7 @@ impl App {
             }
             What::Settings(_) => {
                 self.st.setting = None;
+                self.st.search_return = None;
                 self.st.drafts.remove(&Field::Settings);
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
@@ -2030,13 +2121,22 @@ impl App {
     pub fn close_pinned(&mut self, slot: Slot) {
         let Some(index) = self.shown.pinned.iter().position(|p| p.slot == slot) else { return };
         let pin = self.shown.pinned.remove(index);
+        if matches!(pin.panel.what, What::Settings(_)) {
+            if self.panel().is_none() {
+                self.set_field(None);
+            }
+            if resources::is_comparison(Some(&pin.panel.what)) && !self.comparing_resources() {
+                self.cancel(Tick::Resources);
+                self.st.resources = Default::default();
+            }
+        }
         if let What::Widget(Island::Mod(n)) = pin.panel.what {
             self.st.mods.pinned_targets.remove(&n);
             if let Some(web) = self.pinned_web.remove(&n) {
                 web.hide();
             }
         }
-        if pin.panel.what == What::Player && !self.st.side_by_side && !matches!(self.panel(), Some(What::Quick(Quick::Sound) | What::Home)) {
+        if pin.panel.what == What::Player && !self.st.side_by_side && !matches!(self.panel(), Some(What::Quick(Quick::Sound) | What::Home(_))) {
             let _ = self.to.audio.send(audio::Cmd::Watch(false));
         }
         if self.focus.is_some_and(|f| f.1 == slot) {
@@ -2084,7 +2184,7 @@ impl App {
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
-        if back && self.before != 0 && self.screens.iter().any(|s| s.input == mine) && wins::exists(self.before) {
+        if back && self.before != 0 && self.screens.iter().any(|s| s.owns_input(mine)) && wins::exists(self.before) {
             wins::activate(self.before);
         }
         self.before = 0;
@@ -2116,7 +2216,7 @@ impl App {
             return;
         }
         let opening = self.panel() == Some(&What::Welcome(SetupStep::Intro));
-        let preview = matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel) | What::Settings(Page::Look)));
+        let preview = self.shown.showing(&What::Settings(Page::Look)) || matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel)));
         let intro = self.st.intro_started.is_some_and(|t| t.elapsed() < welcome::INTRO_TIME);
         self.dirty |= topic::VIEW;
         if !self.motion.reduced && (opening && intro || preview && !self.st.preview_edge.settled(Instant::now())) {
@@ -2482,6 +2582,12 @@ impl App {
         if was.general.startup_sound && !now.general.startup_sound {
             crate::brand::stop();
         }
+        if was.general.resource_mode != now.general.resource_mode {
+            self.cancel(Tick::Stats);
+            self.hover_music(false);
+            self.cancel_mod_hover();
+            self.measure_resources();
+        }
         if self.st.displays.iter().any(|d| was.bar.for_display(Some(&d.key)).music_star && !now.bar.for_display(Some(&d.key)).music_star) {
             self.hover_music(false);
         }
@@ -2510,12 +2616,13 @@ impl App {
             self.dirty |= topic::VIEW;
             return;
         }
-        if was.look != now.look || was.general.language != now.general.language {
+        let change_renderer = was.general.resource_mode != now.general.resource_mode;
+        if change_renderer || was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if was.look.glass != now.look.glass {
+            if change_renderer || was.look.glass != now.look.glass {
                 self.walls.clear();
                 self.wallpaper();
             }
@@ -2691,6 +2798,237 @@ pub fn start(run: Run, setup: bool) -> Result<()> {
 }
 
 #[test]
+#[ignore = "Windows desktop, isolated profile, mock audio and network commands"]
+fn status_right_click_targets_mixer_and_connections() -> Result<()> {
+    use crate::win::Button;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    let (sound, audio_commands) = std::sync::mpsc::channel();
+    let (network, net_commands) = std::sync::mpsc::channel();
+    app.to.audio = sound;
+    app.to.net = network;
+    app.shown = Shown::default();
+    app.st.net = net::Net { wifi: Some(true), bluetooth: Some(false), ..Default::default() };
+    app.st.sound = audio::Sound {
+        device: "a".into(),
+        devices: vec![audio::Device { id: "a".into(), name: "Speakers".into(), headphones: false }, audio::Device { id: "b".into(), name: "Headphones".into(), headphones: true }],
+        sessions: vec![audio::Session { exe: "fixture".into(), volume: 0.1, muted: false, playing: true }],
+        ..Default::default()
+    };
+    let bar = Slot::Bar(Island::Status);
+    let click = |app: &mut App, slot: Slot, button: Button, matches: fn(&Act) -> bool| {
+        let screen = &app.screens[0];
+        let s = screen.surface(slot).unwrap();
+        let p = s
+            .page
+            .order()
+            .into_iter()
+            .find(|&p| {
+                let spot = s.page.spot(p).unwrap();
+                matches(if button == Button::Right { &spot.alt } else { &spot.act })
+            })
+            .expect("missing action");
+        let r = screen.spot(slot, p).unwrap().1;
+        let (h, x, y) = (screen.input, (r.cx() * screen.scale).round() as i32, (r.cy() * screen.scale).round() as i32);
+        app.input(Ev::Press(h, button, x, y));
+        app.input(Ev::Release(h, button, x, y));
+        app.settle();
+    };
+    for (edge, floating) in [(Edge::Bottom, false), (Edge::Top, true)] {
+        app.set(|cfg| {
+            cfg.bar.order = vec![Island::Apps, Island::Status];
+            cfg.bar.edge = edge;
+            cfg.bar.floating_panels = floating;
+            cfg.look.animations = false;
+        });
+        app.settle();
+        let panel = if floating { Slot::Pop } else { bar };
+        click(&mut app, bar, Button::Right, |a| matches!(a, Act::Open(What::Quick(Quick::Sound))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Sound)));
+        assert!(app.shown.menu.is_none());
+        assert!(audio_commands.try_iter().any(|c| matches!(c, audio::Cmd::Watch(true))));
+        click(&mut app, panel, Button::Left, |a| matches!(a, Act::Output(id) if id == "b"));
+        assert!(audio_commands.try_iter().any(|c| matches!(c, audio::Cmd::Device(id) if id == "b")));
+        click(&mut app, panel, Button::Left, |a| matches!(a, Act::Slide(Slide::App(_))));
+        assert!(audio_commands.try_iter().any(|c| matches!(c, audio::Cmd::Session(id, v) if id == "fixture" && (v - 0.5).abs() < 0.02)));
+        app.close(false);
+        app.settle();
+        click(&mut app, bar, Button::Right, |a| matches!(a, Act::Open(What::Quick(Quick::Connections))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Connections)));
+        assert!(app.shown.menu.is_none());
+        click(&mut app, panel, Button::Left, |a| matches!(a, Act::Open(What::Quick(Quick::Wifi))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Wifi)));
+        app.input(Ev::Key(VK_ESCAPE.0));
+        app.settle();
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Connections)));
+        click(&mut app, panel, Button::Left, |a| matches!(a, Act::Open(What::Quick(Quick::Bluetooth))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Bluetooth)));
+        click(&mut app, panel, Button::Left, |a| matches!(a, Act::Open(What::Quick(Quick::Connections))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Connections)));
+        assert!(!net_commands.try_iter().any(|c| matches!(c, net::Cmd::WifiPower(_) | net::Cmd::BluetoothPower(_))));
+        app.close(false);
+        app.settle();
+        click(&mut app, bar, Button::Left, |a| matches!(a, Act::Toggle(What::Quick(Quick::Main))));
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Main)));
+        app.close(false);
+        app.settle();
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile, trial mode"]
+fn settings_drag_keeps_one_live_sheet_with_search_and_navigation() -> Result<()> {
+    use crate::win::Button;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.set(|c| c.look.animations = false);
+    app.open(What::Settings(Page::Bar), None, None);
+    app.settle();
+    let n = app.screens.iter().position(|s| s.m.id == app.st.monitor).unwrap();
+    let screen = &app.screens[n];
+    let (h, scale) = (screen.input, screen.scale);
+    let sheet = screen.surface(Slot::Sheet).unwrap();
+    let root = sheet.glass.root.clone();
+    let r = sheet.rect;
+    let (x, y) = ((r.cx() * scale) as i32, (r.cy() * scale) as i32);
+    app.input(Ev::Press(h, Button::Middle, x, y));
+    app.input(Ev::Move(h, x + 120, y + 34));
+    app.input(Ev::Release(h, Button::Middle, x + 120, y + 34));
+    app.settle();
+    let pin = app.shown.settings_pin().unwrap();
+    let (slot, fixed) = (pin.slot, pin.rect);
+    assert!(app.panel().is_none() && app.screens[n].surface(Slot::Sheet).is_none());
+    assert_eq!(app.screens[n].surface(slot).unwrap().glass.root, root);
+    assert!(fixed != r && fixed.right() <= app.screens[n].ctx.w && fixed.bottom() <= app.screens[n].ctx.h);
+    app.event(Ev::Active(h, false));
+    app.settle();
+    let click = |app: &mut App, slot, matches: fn(&Act) -> bool| {
+        let s = app.screens[n].surface(slot).unwrap();
+        let p = s.page.order().into_iter().find(|&p| matches(&s.page.spot(p).unwrap().act)).expect("missing control");
+        let b = s.page.place(p).unwrap().offset(s.rect.x, s.rect.y);
+        let (x, y) = ((b.cx() * scale).round() as i32, (b.cy() * scale).round() as i32);
+        app.input(Ev::Press(h, Button::Left, x, y));
+        app.input(Ev::Release(h, Button::Left, x, y));
+        app.settle();
+    };
+    click(&mut app, slot, |a| matches!(a, Act::Open(What::Settings(Page::General))));
+    assert_eq!(app.shown.settings_pin().unwrap().panel.what, What::Settings(Page::General));
+    assert_eq!(app.screens[n].surface(slot).unwrap().rect, fixed);
+    click(&mut app, slot, |a| matches!(a, Act::Field(Field::Settings)));
+    let query = tr("Blur");
+    for c in query.chars() {
+        app.input(Ev::Char(c));
+    }
+    app.settle();
+    app.input(Ev::Key(VK_RETURN.0));
+    app.settle();
+    assert!(matches!(app.st.setting, Some((Page::Effects, _))));
+    assert_eq!(app.shown.pinned.len(), 1);
+    app.input(Ev::Key(VK_ESCAPE.0));
+    app.settle();
+    assert_eq!(app.st.draft(Field::Settings), query);
+    assert_eq!(app.shown.settings_pin().unwrap().panel.what, What::Settings(Page::General));
+    click(&mut app, slot, |a| matches!(a, Act::CenterSettings));
+    assert!(app.shown.pinned.is_empty());
+    assert_eq!(app.st.draft(Field::Settings), query);
+    click(&mut app, Slot::Sheet, |a| matches!(a, Act::PinSettings));
+    let slot = app.shown.settings_pin().unwrap().slot;
+    app.open(What::Quick(Quick::Main), None, None);
+    app.settle();
+    assert!(app.shown.settings_pin().is_some());
+    app.close(false);
+    app.settle();
+    click(&mut app, slot, |a| matches!(a, Act::Close));
+    assert!(app.shown.settings_pin().is_none() && app.panel().is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile, trial mode"]
+fn today_confirmations_and_timed_tasks_use_the_intended_destination() -> Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    let (mock, commands) = std::sync::mpsc::channel();
+    app.to.notes = mock;
+    let home = What::Home(Island::Status);
+    app.open(home.clone(), None, None);
+    assert_eq!(app.st.tab, Tab::Todo);
+    let at = app.keyboard();
+    let text = "Lunch 13:00";
+    app.st.drafts.insert(Field::Todo, TextBox::new(text));
+    app.act(Act::KeepTask, at);
+    assert!(app.st.own.is_empty());
+    assert_eq!(app.st.todos[0].text, text);
+    app.st.drafts.insert(Field::Todo, TextBox::new(text));
+    app.submit(Field::Todo);
+    assert_eq!(app.st.own.len(), 1);
+    app.act(Act::TodoDone(0), at);
+    app.st.drafts.insert(Field::Todo, TextBox::new("Unsubmitted"));
+    let ask = Act::Open(What::Menu(Menu::Clear(Tab::Todo, 1)));
+    app.act(ask.clone(), at);
+    app.settle();
+    app.input(Ev::Key(VK_RETURN.0));
+    app.input(Ev::Key(VK_RETURN.0));
+    assert!(app.shown.menu.is_none());
+    assert_eq!(app.st.draft(Field::Todo), "Unsubmitted");
+    assert_eq!(app.st.todos.len(), 1);
+    app.act(ask, at);
+    app.act(Act::TodoClear, crate::acts::At { slot: Slot::Menu, ..at });
+    assert!(app.st.todos.is_empty());
+    app.st.stash.push(StashKind::Text("pinned".into()), 1, None);
+    app.st.stash.items[0].pinned = true;
+    app.st.stash.push(StashKind::Text("temporary".into()), 2, None);
+    app.act(Act::Tab(Tab::Stash), at);
+    let ask = Act::Open(What::Menu(Menu::Clear(Tab::Stash, 1)));
+    app.act(ask.clone(), at);
+    app.input(Ev::Key(VK_ESCAPE.0));
+    assert_eq!(app.st.stash.items.len(), 2);
+    app.act(ask, at);
+    app.st.stash.push(StashKind::Text("late arrival".into()), 3, None);
+    app.act(Act::StashClear, crate::acts::At { slot: Slot::Menu, ..at });
+    assert_eq!(app.st.stash.items.len(), 3);
+    assert!(matches!(app.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::Clear(Tab::Stash, 2)))));
+    app.act(Act::StashClear, crate::acts::At { slot: Slot::Menu, ..at });
+    assert_eq!(app.st.stash.items.len(), 1);
+    assert!(app.st.stash.items[0].pinned);
+    app.st.notes = vec![notify::Note { id: 1, app: "fixture".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 1, face: None, link: None }];
+    app.act(Act::Tab(Tab::Notes), at);
+    let ask = Act::Open(What::Menu(Menu::Clear(Tab::Notes, 1)));
+    app.act(ask.clone(), at);
+    app.input(Ev::Key(VK_ESCAPE.0));
+    assert!(app.shown.menu.is_none() && app.panel() == Some(&home));
+    assert!(commands.try_recv().is_err() && app.st.notes.len() == 1);
+    app.act(ask, at);
+    app.settle();
+    let menu = app.screen(at.monitor).unwrap().surface(Slot::Menu).unwrap();
+    assert!(matches!(menu.page.out.spots[0].act, Act::None));
+    let clear = menu.page.out.spots[1].act.clone();
+    app.act(clear, crate::acts::At { slot: Slot::Menu, ..at });
+    assert!(matches!(commands.try_recv(), Ok(notify::Cmd::Clear)));
+    assert!(app.st.notes.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "Windows desktop, isolated profile, trial mode"]
 fn middle_click_detaches_a_widget_until_its_own_close_button_is_pressed() -> Result<()> {
     use crate::win::Button;
@@ -2703,11 +3041,13 @@ fn middle_click_detaches_a_widget_until_its_own_close_button_is_pressed() -> Res
     let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
     app.set(|c| {
         c.bar.order = vec![Island::Cpu, Island::Apps, Island::Pill, Island::Status];
+        c.bar.set_island(Island::Cpu, true);
         c.look.animations = false;
     });
     app.settle();
     let (h, monitor, scale) = (app.screens[0].input, app.screens[0].m.id, app.screens[0].scale);
     let click = |app: &mut App, button, r: Rect| {
+        let (h, scale) = (app.screens[0].input, app.screens[0].scale);
         let (x, y) = ((r.cx() * scale).round() as i32, (r.cy() * scale).round() as i32);
         app.input(Ev::Press(h, button, x, y));
         app.input(Ev::Release(h, button, x, y));
@@ -2725,6 +3065,38 @@ fn middle_click_detaches_a_widget_until_its_own_close_button_is_pressed() -> Res
     let pinned = app.screens[0].surface(slot).unwrap();
     assert_eq!(pinned.what, cpu);
     let fixed = pinned.rect;
+    let change_layer = |app: &mut App, label: &'static str| {
+        let host = app.screens[0].input_for(slot);
+        let (x, y) = ((fixed.cx() * scale) as i32, (fixed.y * scale + 8.) as i32);
+        app.input(Ev::Press(host, Button::Right, x, y));
+        app.input(Ev::Release(host, Button::Right, x, y));
+        app.settle();
+        let menu = app.screens[0].surface(Slot::Menu).unwrap();
+        let command = menu.page.out.spots.iter().find(|p| p.label == tr(label)).unwrap().r.offset(menu.rect.x, menu.rect.y);
+        click(app, Button::Left, command);
+    };
+    change_layer(&mut app, "Pin to desktop");
+    let lower = app.screens[0].input_for(slot);
+    assert_ne!(lower, h);
+    assert_eq!(app.screens[0].surface(slot).unwrap().rect, fixed);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        assert_eq!(GetWindowLongW(util::hwnd(lower), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
+        assert_ne!(GetWindowLongW(util::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
+        use windows::Win32::Graphics::Gdi::*;
+        let takes_click = |host| {
+            let region = CreateRectRgn(0, 0, 0, 0);
+            let _ = GetWindowRgn(util::hwnd(host), region);
+            let contains = PtInRegion(region, (fixed.cx() * scale) as i32, (fixed.cy() * scale) as i32).as_bool();
+            let _ = DeleteObject(region.into());
+            contains
+        };
+        assert!(takes_click(lower));
+        assert!(!takes_click(h), "upper layer would swallow clicks meant for other applications");
+    }
+    change_layer(&mut app, "Keep above windows");
+    assert_eq!(app.screens[0].input_for(slot), h);
+    let pinned = app.screens[0].surface(slot).unwrap();
     let close = pinned.page.out.spots.iter().find(|s| matches!(s.act, Act::Close)).expect("missing close button").r.offset(fixed.x, fixed.y);
     assert_eq!(app.screens[0].hit(&app.st, close.cx(), close.cy()).unwrap().0, slot);
     click(&mut app, Button::Middle, fixed);
@@ -2755,6 +3127,171 @@ fn middle_click_detaches_a_widget_until_its_own_close_button_is_pressed() -> Res
     assert_eq!(pin.what, cpu);
     assert!(pin.rect.y > s.island(Island::Cpu).unwrap().bottom());
     assert!(pin.page.out.spots.iter().any(|s| matches!(s.act, Act::Close)));
+    let row = app.screens[0].island(Island::Status).unwrap();
+    click(&mut app, Button::Right, row);
+    let menu = app.screens[0].surface(Slot::Menu).unwrap();
+    assert!(matches!(menu.page.out.spots[0].act, Act::CustomizeBar(Page::BarDetails)));
+    let remove = menu.page.out.spots.iter().find(|p| matches!(p.act, Act::HideCapsule(Island::Status))).unwrap().r.offset(menu.rect.x, menu.rect.y);
+    click(&mut app, Button::Left, remove);
+    assert!(!app.st.bar_island(monitor, Island::Status));
+    let menu = app.screens[0].surface(Slot::Menu).unwrap();
+    let restore = menu.page.out.spots[0].r.offset(menu.rect.x, menu.rect.y);
+    click(&mut app, Button::Left, restore);
+    assert!(app.st.bar_island(monitor, Island::Status));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile, trial mode"]
+fn resource_title_changes_reuse_app_matching() -> Result<()> {
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.st.apps = (0..256).map(|i| os::apps::App { id: format!("app{i}"), target: format!(r"C:\Tool{i}\tool.exe"), ..Default::default() }).collect();
+    let mut list: Vec<_> = (1..=16)
+        .map(|hwnd| wins::Win { hwnd, title: format!("Document {hwnd}"), aumid: String::new(), exe: format!(r"C:\Other{hwnd}\viewer.exe"), pid: hwnd as u32, minimized: false, monitor: 1 })
+        .collect();
+    for w in &list {
+        app.st.names.insert(w.exe.clone(), "Viewer".into());
+    }
+    app.update_tasks(list.clone());
+    app.dirty = 0;
+    let old = app.st.tasks.as_ptr();
+    let now = Instant::now();
+    list[0].title = "Document renamed".into();
+    list[0].minimized = true;
+    list[1].monitor = 2;
+    app.update_tasks(list.clone());
+    let kept = old == app.st.tasks.as_ptr();
+    for _ in 1..50 {
+        app.update_tasks(list.clone());
+    }
+    eprintln!("window matching (16 windows, 256 installed apps) {:?}/event", now.elapsed() / 50);
+    assert_eq!(app.st.wins, list);
+    assert_ne!(app.dirty & topic::APPS, 0);
+    assert!(kept, "a title change rebuilt the task list");
+    list[0].aumid = "app7".into();
+    app.update_tasks(list.clone());
+    assert_eq!(app.st.owner[&1], "app7");
+    app.st.apps.clear();
+    app.match_tasks(&list);
+    assert_eq!(app.st.owner[&1], list[0].exe);
+    assert!(!app.st.tasks.iter().any(|t| t.id == "app7"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile, trial mode"]
+fn resource_comparison_samples_once_per_selection() -> Result<()> {
+    use smooth_core::config::ResourceMode;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    let readings = |app: &mut App| {
+        app.settle();
+        let page = &app.screen(app.st.monitor).unwrap().surface(Slot::Sheet).unwrap().page;
+        page.order().iter().filter_map(|&p| page.spot(p)).filter(|s| s.detail.contains('%') && s.detail.contains(tr("MiB"))).map(|s| s.label.clone()).collect::<Vec<_>>()
+    };
+    app.timers.clear();
+    app.open(What::Settings(Page::Resources), None, None);
+    let timer = Tick::Resources;
+    let advance = |app: &mut App| {
+        assert!(app.waiting(timer));
+        app.cancel(timer);
+        app.tick(timer);
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            let msg = app.rx.recv_timeout(until.saturating_duration_since(Instant::now())).expect("measurement worker");
+            if matches!(msg, Msg::ResourceSample(..)) {
+                app.message(msg);
+                break;
+            }
+        }
+    };
+    advance(&mut app);
+    app.set(|c| c.general.resource_mode = ResourceMode::Performance);
+    advance(&mut app);
+    assert!(readings(&mut app).is_empty(), "mixed two different modes in one reading");
+    std::thread::sleep(Duration::from_millis(80));
+    advance(&mut app);
+    assert!(!app.waiting(timer), "meter still polling");
+    assert_eq!(readings(&mut app), [tr("Performance mode")]);
+    let result = app.st.resources.results[0].1.as_ref().unwrap();
+    assert!(result.fps > 0. && result.cpu_p95.is_some_and(|t| t > 0.));
+    app.set(|c| c.general.resource_mode = ResourceMode::Quality);
+    advance(&mut app);
+    std::thread::sleep(Duration::from_millis(80));
+    advance(&mut app);
+    assert_eq!(readings(&mut app), [tr("Quality mode"), tr("Performance mode")]);
+    app.open(What::Welcome(SetupStep::Resources), None, None);
+    advance(&mut app);
+    app.close(false);
+    assert!(!app.waiting(timer));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows desktop, isolated profile, trial mode"]
+fn resource_timer_budgets_and_hover_are_applied_live() -> Result<()> {
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.load_mods_from(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods"));
+    app.set(|c| c.bar.set_island(Island::Cpu, true));
+    app.settle();
+    assert!(app.st.mods.music_option("preload"));
+    let delay = |app: &App, tick, from: Instant| app.timers.iter().find(|t| t.0 == tick).map(|t| t.1.saturating_duration_since(from).as_millis());
+    for (mode, ms, hover) in [("quality", 2000, Some(120)), ("balanced", 3000, Some(350)), ("performance", 5000, None), ("super-performance", 5000, None)] {
+        app.set(|c| c.general.resource_mode = Config::parse(&format!("[general]\nresource_mode='{mode}'")).general.resource_mode);
+        assert!(!app.waiting(Tick::MusicPrime), "stale hover after changing mode");
+        app.settle();
+        app.sampling = app.measures();
+        app.cancel(Tick::Stats);
+        let start = Instant::now();
+        app.demand();
+        assert!(delay(&app, Tick::Stats, start).is_some_and(|t| (ms..ms + 100).contains(&t)), "{mode}");
+        app.open(What::Widget(Island::Cpu), None, None);
+        let start = Instant::now();
+        app.settle();
+        assert!(delay(&app, Tick::Stats, start).is_some_and(|t| t <= 1200), "open widget still on slow timer");
+        app.close(false);
+        let start = Instant::now();
+        app.hover_music(true);
+        let actual = delay(&app, Tick::MusicPrime, start);
+        assert!(
+            match hover {
+                Some(ms) => actual.is_some_and(|t| (ms..ms + 100).contains(&t)),
+                None => actual.is_none(),
+            },
+            "unexpected {mode} preload: {actual:?}"
+        );
+    }
+    assert!(app.st.mods.music_option("preload"), "the user's mod preference was lost");
+    app.set(|c| {
+        c.bar.order = vec![Island::Disk, Island::Apps, Island::Pill, Island::Status];
+        c.bar.set_island(Island::Cpu, false);
+        c.bar.set_island(Island::Disk, true);
+        c.bar.disk = smooth_core::config::DiskShows::Free;
+    });
+    app.settle();
+    app.sampling = app.measures();
+    assert_eq!(app.sampling, os::stats::Measures { disks: true, ..Default::default() });
+    app.cancel(Tick::Stats);
+    let start = Instant::now();
+    app.demand();
+    assert!(delay(&app, Tick::Stats, start).is_some_and(|t| (10000..10100).contains(&t)), "capacity-only badge woke a worker just to read the cache");
     Ok(())
 }
 
@@ -2783,6 +3320,7 @@ fn perf_hidden_indicators_stop_polling_and_resume_when_needed() -> Result<()> {
     app.set(|c| {
         c.bar.icons_only = false;
         c.bar.order = vec![Island::Cpu, Island::Apps, Island::Pill, Island::Status];
+        c.bar.set_island(Island::Cpu, true);
         c.bar.hidden_parts.push(BarPart::Language);
     });
     app.settle();
@@ -2889,7 +3427,15 @@ fn wizard_splash_advances_once_and_respects_reduced_motion() -> Result<()> {
     app.animate_setup();
     app.settle();
     assert_eq!(app.panel(), Some(&intro));
+    app.open(What::Welcome(SetupStep::Appearance), None, None);
+    app.settle();
+    let art = Rc::downgrade(app.st.welcome_art.get().unwrap().as_ref().unwrap());
+    let preview = Rc::downgrade(app.st.preview_art.get().unwrap().as_ref().unwrap());
+    app.tick(Tick::Trim);
+    assert!(art.upgrade().is_some() && preview.upgrade().is_some());
     app.close(false);
+    app.tick(Tick::Trim);
+    assert!(art.upgrade().is_none() && preview.upgrade().is_none(), "setup images still resident");
     app.open(splash.clone(), None, None);
     app.settle();
     let page = &app.screen(app.st.monitor).unwrap().surface(Slot::Sheet).unwrap().page;

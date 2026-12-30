@@ -633,10 +633,16 @@ impl<'a> Painter<'a> {
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
-        let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
-        let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
+        self.scaled_inner(r, 1., draw);
+    }
+
+    /// Fit a view into a preview, keeping its own logical coordinates.
+    pub fn scaled_inner(&mut self, r: Rect, zoom: f32, draw: impl FnOnce(&mut Painter)) {
+        let scale = self.scale * zoom;
+        let base = Matrix3x2 { M11: scale, M22: scale, M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
+        let mut p = Painter::new(self.dc, self.gfx, base, scale, (r.w / zoom, r.h / zoom));
         // Things may stick out of `r`, so only the outer limits count.
-        p.seen = self.seen.offset(-r.x, -r.y);
+        p.seen = self.seen.offset(-r.x, -r.y).scale(1. / zoom);
         draw(&mut p);
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }

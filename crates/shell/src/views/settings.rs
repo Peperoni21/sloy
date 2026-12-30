@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 mod navigation;
 mod overview;
+mod preview;
 pub use navigation::{display_picker, has_displays, pages};
 
 pub const W: f32 = 948.;
@@ -23,6 +24,7 @@ const ROW_RADIUS: f32 = 13.;
 
 pub fn draw(ui: &mut Ui, p: Page) {
     let a = navigation::header(ui, p);
+    let a = if ui.st.draft(Field::Settings).trim().is_empty() { preview::draw(ui, p, a) } else { a };
     // Measure the page by laying it out without painting.
     let h = {
         let mut l = List::new(ui, rect(0.0, 0.0, a.w, 1e5), true);
@@ -40,6 +42,18 @@ pub fn body(ui: &mut Ui, p: Page) {
 /// Also match the terms people use before they know the labels in Layers.
 fn keywords(page: Page, title: &str) -> &'static str {
     match page {
+        Page::General if title == tr("What to call you") => tr("Name greeting good morning good afternoon good evening"),
+        Page::BarIslands if title == tr("Clock and status") => tr("Restore clock date on the right time widgets"),
+        Page::BarIslands if title == tr("Music and events") => tr("Music pill widgets player"),
+        Page::Search if title == tr("Start icon") => tr("Windows icon Start Prism"),
+        Page::Effects if title == tr("Blur") => tr("Blur glass transparency"),
+        Page::Resources => tr("Graphics resources slow lag load video memory"),
+        Page::Home if title == tr("Show clipboard tab") => tr("Clipboard history Win+V"),
+        Page::Privacy if title == tr("Remember what I copy") => tr("Clipboard history Win+V"),
+        Page::Keys if title == "Win+V" => tr("Clipboard history Win+V"),
+        Page::Home if title == tr("Open on tab") => tr("Home panel greeting good afternoon"),
+        Page::BarDetails if title == tr("Current track") => tr("Music track equalizer cover details"),
+        Page::Mods if title == "Яндекс Музыка" || title == "Yandex Music" => tr("Yandex music star"),
         Page::Startup if title == tr("Start with Windows") => tr("Autostart start at login"),
         Page::Bar if title == tr("Bar width") => tr("Taskbar length and size"),
         Page::Bar if title == tr("App group width") || title == tr("App icon size") => tr("Icons spacing"),
@@ -68,16 +82,29 @@ fn content(l: &mut List, p: Page) {
     // Smooth does. The dry pass never runs actions or draws hidden controls.
     let mut hits = Vec::new();
     for page in pages().filter(|p| *p != Page::Overview) {
-        let mut list = List::new(l.ui, rect(0., 0., l.a.w, 1e5), true);
+        let mut list = List::new(l.ui, rect(0., 0., preview::list_width(page, l.a.w), 1e5), true);
         list.index = Some(Vec::new());
         rows(&mut list, page);
         let name = navigation::path(page);
         for (title, section, hint, area) in list.index.unwrap() {
             let score = |text: &str| smooth_core::search::score(query, text);
             let words = keywords(page, &title);
-            let rank = score(&title).or_else(|| score(words).map(|s| s - 350)).or_else(|| score(&format!("{name} {section} {title} {hint} {words}")).map(|s| s - 1000));
+            let rank = score(&title).max(score(words).map(|s| s - 350)).or_else(|| score(&format!("{name} {section} {title} {hint} {words}")).map(|s| s - 1000));
             if let Some(rank) = rank {
-                let path = if section.is_empty() || name.ends_with(&section) { name.clone() } else { format!("{name}  ›  {section}") };
+                let mut path = if section.is_empty() || name.ends_with(&section) { name.clone() } else { format!("{name}  ›  {section}") };
+                let st = l.ui.st;
+                if matches!(page, Page::Bar | Page::BarDetails | Page::BarIslands | Page::Quick | Page::QuickActions) && has_displays(st) {
+                    let display = st.displays.iter().enumerate().find(|(_, d)| Some(&d.key) == st.editing_display.as_ref());
+                    let profile = display.map_or_else(|| tr("Shared").to_string(), |(i, d)| format!("{} {}", tr("Display"), display_number(d, i)));
+                    path.push_str(&format!(" · {profile}"));
+                }
+                if page == Page::Effects && st.cfg.general.resource_mode.opaque() {
+                    path.push_str(&format!(" · {}", tr("Paused in this mode")));
+                } else if matches!(page, Page::BarIslands | Page::BarDetails) && st.edited_bar().icons_only {
+                    path.push_str(&format!(" · {}", tr("Icons only")));
+                } else if hint == tr("Hidden from the bar") {
+                    path.push_str(&format!(" · {hint}"));
+                }
                 hits.push((rank, title, path, page, area));
             }
         }
@@ -88,6 +115,9 @@ fn content(l: &mut List, p: Page) {
     }
     for (_, title, path, page, area) in hits {
         if let Some(r) = l.card(&title, &path, 24.) {
+            if l.ui.st.setting.is_some_and(|(page, area)| page == p && area == r) {
+                l.ui.out.ring = Some((r, ROW_RADIUS));
+            }
             l.ui.p.icon(g::RIGHT, rect(r.right() - 34., r.y, 20., r.h), 12., l.ui.c.dim);
             l.ui.spot(r, &title, ROW_RADIUS, Act::Setting(page, area)).detail = path;
         }
@@ -116,6 +146,12 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
         }
     }
 
+    fn link(&mut self, start: usize, target: PreviewTarget) {
+        for spot in &mut self.ui.out.spots[start..] {
+            spot.preview = Some(target);
+        }
+    }
+
     fn section(&mut self, s: &str) {
         if self.index.is_some() {
             self.section = s.to_owned();
@@ -134,7 +170,11 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
         // Use the same line breaks in the measuring and painting passes.
         let w = (self.a.w - 2.0 * ROW_PAD - ctl - 14.0).max(1.0);
         let hint_h = if sub.is_empty() { 0.0 } else { self.ui.p.shared().measure(sub, 12.5, 400, Some(w)).1.max(18.) };
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 44.0 + hint_h }).inset(0.0, 3.0);
+        let weight = if sub.is_empty() { 480 } else { 560 };
+        let size = (14. * (w - 2.) / self.ui.p.measure(title, 14., weight).max(1.)).clamp(12.5, 14.);
+        let wrap = size == 12.5 && self.ui.p.measure(title, size, weight) > w;
+        let title_h = if wrap { self.ui.p.height(title, size, weight, w).ceil().max(20.) } else { 20. };
+        let r = self.a.cut_top(title_h + if sub.is_empty() { 30.0 } else { 24.0 + hint_h }).inset(0.0, 3.0);
         self.record(title, sub, r);
         if self.dry {
             return None;
@@ -142,11 +182,11 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
         let c = self.ui.c;
         self.ui.tile(r, ROW_RADIUS, c.card);
         let q = r.inset(ROW_PAD, 0.0);
-        if sub.is_empty() {
-            self.ui.text(title, rect(q.x, q.y, w, q.h), 14., 480, c.text);
-        } else {
-            self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 14., 560, c.text);
-            self.ui.para(sub, rect(q.x, q.y + 29.0, w, hint_h), 12.5, c.dim);
+        let y = if sub.is_empty() { q.cy() - title_h / 2. } else { q.y + 9. };
+        let text = smooth_compose::TextStyle { size, weight, align: smooth_compose::Align::Left, color: c.text, wrap };
+        self.ui.p.text(title, rect(q.x, y, w, title_h), text);
+        if !sub.is_empty() {
+            self.ui.para(sub, rect(q.x, y + title_h, w, hint_h), 12.5, c.dim);
         }
         Some(r)
     }
@@ -243,6 +283,12 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
+    // Measure shortcuts so the next row stays aligned. Only index the actual control.
+    fn shortcut(&mut self, title: &str, sub: &str, label: &str, page: Page) {
+        let index = self.index.take();
+        self.button(title, sub, label, Act::Open(What::Settings(page)));
+        self.index = index;
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -252,10 +298,15 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
-        if let Some(q) = self.row(title, sub, w) {
+        let submit = matches!(f, Field::Calendar);
+        if let Some(mut q) = self.row(title, sub, w + if submit { 42. } else { 0. }) {
+            let button = submit.then(|| q.cut_right(42.).center(32., 32.));
             self.ui.field(rect(q.right() - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
             if let Some(s) = self.ui.out.spots.last_mut() {
                 s.detail = title.into();
+            }
+            if let Some(button) = button {
+                self.ui.icon_button(button, g::ADD, title, Act::Submit(f)).tip = Some(title.into());
             }
         }
     }
@@ -279,13 +330,13 @@ pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
         Island::Tray => tr("Tray icons"),
-        Island::Pill => tr("Pill"),
+        Island::Pill => tr("Music and events"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Mod(_) => "Mod",
-        Island::Network => tr("Network"),
+        Island::Network => tr("Network speed"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -345,7 +396,12 @@ fn mod_rows(l: &mut List) {
         }
         for (key, s) in &spec.settings {
             let label = if key == "preload" && s.label == "Load on hover" { tr("Load on hover") } else { &s.label };
-            l.switch(label, "", m.option(key), Act::Mod(A::Option(n, key.clone())));
+            let note = match key.as_str() {
+                "preload" if !m.active => tr("This preference takes effect when the mod is enabled."),
+                "preload" => super::resources::preload_note(st),
+                _ => "",
+            };
+            l.switch(label, note, m.option(key), Act::Mod(A::Option(n, key.clone())));
         }
     }
     if reg.items.is_empty() {
@@ -363,19 +419,33 @@ pub(super) fn edit_style(st: &State, change: impl Fn(&mut BarStyle) + 'static) -
 }
 
 fn display_reset(l: &mut List) {
-    let Some(key) = l.ui.st.editing_display.clone() else { return };
+    let st = l.ui.st;
+    let Some(key) = st.editing_display.clone() else {
+        if has_displays(st) {
+            l.note(tr("Shared settings apply to displays without a custom profile."));
+        }
+        return;
+    };
+    let Some((i, d)) = st.displays.iter().enumerate().find(|(_, d)| d.key == key) else { return };
+    let number = display_number(d, i);
     // Keep the row height fixed when the first drag creates an override.
     if l.ui.st.cfg.bar.displays.contains_key(&key) {
-        l.button(
-            tr("Custom bar and quick settings"),
-            "",
-            tr("Use shared settings"),
-            Act::Set(Rc::new(move |c| {
-                c.bar.displays.remove(&key);
-            })),
-        );
+        let mut label = format!("{} {number}", tr("Display"));
+        if l.a.w > 520. {
+            label.push_str(&format!(" · {}", tr("Custom bar and quick settings")));
+        }
+        l.button(&label, "", tr("Use shared settings"), Act::Open(What::Menu(Menu::ResetDisplay(key, number))));
     } else {
         l.row(tr("Changes here apply only to this display."), "", 0.);
+    }
+}
+
+fn quick_reset(l: &mut List, hint: &str, change: fn(&mut BarStyle)) {
+    let r = l.a.cut_top(48.).inset(0., 5.);
+    if !l.dry {
+        let s = l.ui.button(r, Some(g::RESTART), tr("Restore defaults"), Kind::Normal, Act::Set(edit_style(l.ui.st, change)));
+        s.detail = hint.into();
+        s.tip = Some(hint.into());
     }
 }
 
@@ -384,82 +454,101 @@ fn quick_rows(l: &mut List) {
     let q = &st.edited_bar().quick;
     l.dimension(tr("Panel width"), BarSize::Quick);
     l.section(tr("Visible controls"));
-    l.style_switch(tr("Network"), "", q.network, |b| b.quick.network ^= true);
-    l.style_switch("Bluetooth", "", q.bluetooth, |b| b.quick.bluetooth ^= true);
-    l.style_switch(tr("Brightness"), tr("Shown when this display supports brightness control"), q.brightness, |b| b.quick.brightness ^= true);
-    l.style_switch(tr("Volume"), "", q.volume, |b| b.quick.volume ^= true);
-    l.style_switch(tr("In the background"), "", q.tray, |b| b.quick.tray ^= true);
-    l.button(
-        tr("Menu layout"),
-        "",
-        tr("Restore defaults"),
-        Act::Set(edit_style(st, |b| {
-            let q = &mut b.quick;
-            *q = QuickLayout { order: std::mem::take(&mut q.order), hidden: std::mem::take(&mut q.hidden), ..QuickLayout::default() };
-        })),
-    );
+    for item in QuickItem::CONTROLS {
+        let (glyph, name) = super::quick::item_info(item);
+        let on = q.shows(item);
+        let hint = if item == QuickItem::Brightness { tr("Shown when this display supports brightness control") } else { "" };
+        let w = l.a.w - 113.;
+        let extra = if hint.is_empty() { 0. } else { l.ui.p.shared().measure(hint, 12., 400, Some(w)).1 + 4. };
+        let r = l.a.cut_top(52. + extra).inset(0., 3.);
+        l.record(name, hint, r);
+        if l.dry {
+            continue;
+        }
+        let ui = &mut l.ui;
+        ui.tile(r, ROW_RADIUS, ui.c.card);
+        let mut a = r.inset(12., 0.);
+        let icon = a.cut_left(30.).center(30., 30.);
+        ui.p.fill(icon, 10., if on { ui.c.accent.alpha(0.18) } else { ui.c.well });
+        ui.p.icon(glyph, icon, 16., if on { ui.c.text } else { ui.c.dim });
+        a.cut_left(10.);
+        let size = (13.5 * w / ui.p.measure(name, 13.5, 550).max(1.)).clamp(11.5, 13.5);
+        ui.text(name, rect(a.x, a.cy() - 11. - extra * 0.5, w, 22.), size, 550, if on { ui.c.text } else { ui.c.dim });
+        if extra > 0. {
+            ui.para(hint, rect(a.x, a.cy() + 11. - extra * 0.5, w, extra), 12., ui.c.dim);
+        }
+        ui.toggle(r, 12., ROW_RADIUS, on, name, Act::Set(edit_style(st, move |b| b.quick.set_visible(item, !on))));
+        let s = ui.out.spots.last_mut().unwrap();
+        s.preview = Some(PreviewTarget::Quick(item));
+        s.detail = hint.into();
+        s.tip = Some(format!("{} · {name}", if on { tr("Remove from quick settings") } else { tr("Show again") }));
+    }
+    quick_reset(l, tr("Reset width and controls. Keep the action order and visibility."), |b| {
+        let q = &mut b.quick;
+        *q = QuickLayout { order: std::mem::take(&mut q.order), hidden: std::mem::take(&mut q.hidden), ..QuickLayout::default() };
+    });
 }
 
 fn quick_actions(l: &mut List) {
     let st = l.ui.st;
     let q = &st.edited_bar().quick;
-    l.note(tr("The first four enabled actions appear immediately. Open More controls for the rest."));
-    let mut position = 0;
-    for (i, &tile) in q.order.iter().enumerate() {
+    let count = q.tiles().count();
+    let hidden = q.order.iter().copied().filter(|t| q.hidden.contains(t));
+    for (i, tile) in q.tiles().chain(hidden).enumerate() {
+        let on = i < count;
+        let item = QuickItem::Action(tile);
+        if i == count {
+            l.section(tr("Hidden actions"));
+        } else if i == 0 {
+            l.section(tr("Visible immediately"));
+        } else if i == QuickLayout::COLUMNS {
+            l.section(tr("Under More"));
+        }
         let (glyph, name) = super::quick::tile_info(tile);
-        let mut r = l.a.cut_top(50.).inset(0., 3.);
+        let r = l.a.cut_top(45.).inset(0., 2.5);
         l.record(name, "", r);
         if l.dry {
             continue;
         }
-        let on = !q.hidden.contains(&tile);
         let ui = &mut l.ui;
         ui.tile(r, ROW_RADIUS, ui.c.card);
-        ui.toggle(
-            r.cut_right(70.),
-            ROW_PAD,
-            ROW_RADIUS,
-            on,
-            name,
-            Act::Set(edit_style(st, move |b| {
-                b.quick.hidden.retain(|t| *t != tile);
-                if on {
-                    b.quick.hidden.push(tile);
+        let mut row = r.inset(10., 0.);
+        ui.p.icon(glyph, row.cut_left(27.), 16., if on { ui.c.text } else { ui.c.dim });
+        row.cut_left(6.);
+        let toggle = Act::Set(edit_style(st, move |b| b.quick.set_visible(item, !on)));
+        if on {
+            ui.toggle(r, 11., ROW_RADIUS, true, name, toggle);
+            let spot = ui.out.spots.last_mut().unwrap();
+            spot.preview = Some(PreviewTarget::Quick(item));
+            spot.tip = Some(format!("{} · {name}", tr("Remove from quick settings")));
+            row.cut_right(50.);
+            for (down, icon, label) in [(true, g::DOWN, tr("Move down")), (false, g::UP, tr("Move up"))] {
+                let button = row.cut_right(32.).center(30., 30.);
+                if (down && i + 1 < count) || (!down && i > 0) {
+                    let action = edit_style(st, move |b| b.quick.move_action(tile, down));
+                    let spot = ui.icon_button(button, icon, label, Act::Set(action));
+                    spot.tip = Some(format!("{label} · {name}"));
+                    spot.detail = name.into();
+                    spot.preview = Some(PreviewTarget::Quick(item));
                 }
-            })),
-        );
-        for (to, icon, label) in [(i + 1, g::DOWN, tr("Move down")), (i.wrapping_sub(1), g::UP, tr("Move up"))] {
-            let button = r.cut_right(38.).center(32., 32.);
-            if to < q.order.len() {
-                let action = edit_style(st, move |b| smooth_core::layout::move_item(&mut b.quick.order, i, to));
-                let spot = ui.icon_button(button, icon, label, Act::Set(action));
-                spot.tip = Some(label.into());
-                spot.detail = name.into();
             }
+        } else {
+            let width = (ui.p.measure(tr("Show again"), 12., 600) + 35.).min(row.w * 0.52);
+            let mut add = row.cut_right(width).center(width, 28.);
+            ui.p.fill(add, 10., ui.c.accent.alpha(0.16));
+            ui.p.icon(g::ADD, add.cut_left(26.), 11., ui.c.text);
+            ui.text(tr("Show again"), add, 12., 600, ui.c.text);
+            let s = ui.spot(r, name, ROW_RADIUS, toggle);
+            s.detail = tr("Show again").into();
+            s.role = Role::Toggle(false);
         }
-        let ink = if on { ui.c.text } else { ui.c.dim };
-        if on && r.w > 250. {
-            position += 1;
-            let number = r.cut_right(45.).center(26., 26.);
-            if position <= 4 {
-                ui.p.fill(number, 8., ui.c.accent.alpha(0.18));
-                ui.center(&position.to_string(), number, 12., 630, ui.c.text);
-            } else {
-                ui.p.icon(g::MORE, number, 15., ui.c.dim);
-            }
-        }
-        ui.p.icon(glyph, r.cut_left(50.), 16., ink);
-        ui.text(name, r, 13.5, 500, ink);
+        let size = (13.5 * (row.w - 4.) / ui.p.measure(name, 13.5, 550).max(1.)).clamp(11.5, 13.5);
+        ui.text(name, row, size, 550, if on { ui.c.text } else { ui.c.dim });
     }
-    l.button(
-        tr("Quick actions"),
-        "",
-        tr("Restore defaults"),
-        Act::Set(edit_style(st, |b| {
-            b.quick.order = QuickTile::ALL.to_vec();
-            b.quick.hidden.clear();
-        })),
-    );
+    quick_reset(l, tr("Show all actions in the original order."), |b| {
+        b.quick.order = QuickTile::ALL.to_vec();
+        b.quick.hidden.clear();
+    });
 }
 
 fn island_row(l: &mut List, title: &str, on: bool, bare: bool, set: impl Fn(bool, Option<bool>) -> Change) {
@@ -475,11 +564,13 @@ fn island_rows(l: &mut List) {
     let st = l.ui.st;
     let bar = st.edited_bar();
     l.note(if st.editing_display.is_some() { tr("Widget order and pinned icons are shared across displays.") } else { tr("Drag islands along the bar to arrange them.") });
-    for &i in Island::ALL {
+    let active = |i| bar.visible(i, &st.cfg.bar.order);
+    for &i in Island::ALL.iter().filter(|&&i| active(i)) {
         if i == Island::Tray && st.cfg.bar.tray_pins.is_empty() {
             continue;
         }
-        island_row(l, island_name(i), bar.visible(i, &st.cfg.bar.order), bar.bare_islands.contains(&i), |show, bare| {
+        let start = l.ui.out.spots.len();
+        island_row(l, island_name(i), true, bar.bare_islands.contains(&i), |show, bare| {
             let key = st.editing_display.clone();
             Rc::new(move |c| {
                 c.bar.set_island_for(key.as_deref(), i, show);
@@ -492,6 +583,15 @@ fn island_rows(l: &mut List) {
                 }
             })
         });
+        l.link(start, PreviewTarget::Capsule(i));
+    }
+    let mut hidden = Island::ALL.iter().copied().filter(|&i| !active(i) && (i != Island::Tray || !st.cfg.bar.tray_pins.is_empty())).peekable();
+    if hidden.peek().is_some() {
+        l.section(tr("Hidden capsules"));
+        for i in hidden {
+            let key = st.editing_display.clone();
+            l.button(island_name(i), "", tr("Show again"), Act::Set(Rc::new(move |cfg| cfg.bar.set_island_for(key.as_deref(), i, true))));
+        }
     }
     if st.editing_display.is_none() {
         l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
@@ -522,7 +622,9 @@ fn island_rows(l: &mut List) {
                 })
             };
             if standalone(m.package.spec.placement) {
+                let start = l.ui.out.spots.len();
                 island_row(l, &m.package.spec.name, on, bar.bare_mods.contains(&id), set);
+                l.link(start, PreviewTarget::Capsule(Island::Mod(m.slot)));
             } else {
                 l.switch(&m.package.spec.name, "", on, Act::Set(set(!on, None)));
             }
@@ -535,8 +637,25 @@ fn detail_rows(l: &mut List) {
     let st = l.ui.st;
     let bar = st.edited_bar();
     let visible = |i| bar.visible(i, &st.cfg.bar.order);
+    for i in [Island::Status, Island::Pill, Island::Apps].into_iter().filter(|&i| !visible(i)) {
+        let key = st.editing_display.clone();
+        let top = l.a.y;
+        l.button(island_name(i), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |cfg| cfg.bar.set_island_for(key.as_deref(), i, true))));
+        if l.index.is_some() {
+            let r = rect(0., top, l.a.w, l.a.y - top).inset(0., 3.);
+            let controls = match i {
+                Island::Status => &["Time", "Date", "Keyboard layout", "Network", "Volume", "Battery", "Weather icon"][..],
+                Island::Pill => &["Current track", "Album cover", "Track title and artist", "Equalizer", "Greeting", "Timer", "Next event"],
+                _ => &["Start", "Pinned apps", "Running apps", "Window indicators", "Window previews"],
+            };
+            for title in controls {
+                l.record(tr(title), tr("Hidden from the bar"), r);
+            }
+        }
+    }
     if visible(Island::Apps) {
-        l.section(tr("Apps"));
+        let start = l.ui.out.spots.len();
+        preview::capsule_section(l, Island::Apps);
         l.parts(&[
             (B::Start, tr("Start")),
             (B::Divider, tr("Divider")),
@@ -545,9 +664,12 @@ fn detail_rows(l: &mut List) {
             (B::Indicators, tr("Window indicators")),
             (B::Previews, tr("Window previews")),
         ]);
+        l.link(start, PreviewTarget::Capsule(Island::Apps));
     }
     if visible(Island::Status) {
-        l.section(tr("Clock and status"));
+        let start = l.ui.out.spots.len();
+        preview::capsule_section(l, Island::Status);
+        l.note(tr("The clock opens Today. Network, sound and battery open quick settings."));
         l.parts(&[
             (B::Clock, tr("Time")),
             (B::Date, tr("Date")),
@@ -561,9 +683,11 @@ fn detail_rows(l: &mut List) {
             (B::Microphone, tr("Microphone")),
             (B::Camera, tr("Camera")),
         ]);
+        l.link(start, PreviewTarget::Capsule(Island::Status));
     }
     if visible(Island::Pill) {
-        l.section(tr("Pill"));
+        let start = l.ui.out.spots.len();
+        preview::capsule_section(l, Island::Pill);
         l.parts(&[(B::Greeting, tr("Greeting")), (B::Timer, tr("Timer")), (B::VolumePopup, tr("Volume popup")), (B::Event, tr("Next event")), (B::Agents, "T3 Code")]);
         l.button(tr("Notifications"), "", tr("Open"), Act::Open(What::Settings(Page::Alerts)));
         l.section(tr("Music in the pill"));
@@ -575,7 +699,16 @@ fn detail_rows(l: &mut List) {
             l.style_switch(tr("Track title and artist"), "", bar.track_title, |b| b.track_title ^= true);
             l.style_switch(tr("Album cover"), "", bar.track_cover, |b| b.track_cover ^= true);
             l.style_switch(tr("Equalizer"), "", bar.track_wave, |b| b.track_wave ^= true);
+        } else {
+            let top = l.a.y;
+            let hint = tr("Enable the current track to show music controls.");
+            l.button(tr("Equalizer"), hint, tr("Show track"), Act::Set(edit_style(st, |b| b.show_track = true)));
+            let r = rect(0., top, l.a.w, l.a.y - top).inset(0., 3.);
+            for title in [tr("Album cover"), tr("Track title and artist")] {
+                l.record(title, hint, r);
+            }
         }
+        l.link(start, PreviewTarget::Capsule(Island::Pill));
     }
     for (i, parts) in [
         (Island::Memory, &[(B::MemoryGauge, tr("Gauge")), (B::MemoryPercent, tr("Percentage")), (B::MemoryAmount, tr("Used memory"))][..]),
@@ -586,8 +719,10 @@ fn detail_rows(l: &mut List) {
         (Island::ScreenTime, &[(B::RecentApps, tr("App icons")), (B::ScreenTotal, tr("Total time"))][..]),
     ] {
         if visible(i) {
-            l.section(island_name(i));
+            let start = l.ui.out.spots.len();
+            preview::capsule_section(l, i);
             l.parts(parts);
+            l.link(start, PreviewTarget::Capsule(i));
         }
     }
     if visible(Island::Disk) {
@@ -608,6 +743,16 @@ fn rows(l: &mut List, p: Page) {
     let cfg = &st.cfg;
     match p {
         Page::Overview => overview::draw(l),
+        Page::Resources => {
+            use super::resources;
+            let area = l.a.cut_top(resources::height(l.a.w));
+            for (mode, card) in resources::cards(area) {
+                l.record(resources::label(mode), tr("GPU, VRAM, CPU, RAM, FPS and WebView2 preload"), card);
+            }
+            if !l.dry {
+                resources::draw(l.ui, area);
+            }
+        }
         Page::Mods => mod_rows(l),
         Page::Spaces => space_rows(l),
         Page::Quick => {
@@ -675,11 +820,13 @@ fn rows(l: &mut List, p: Page) {
                 l.dimension(tr("App group width"), BarSize::Apps);
                 l.dimension(tr("Bar height"), BarSize::Height);
                 l.dimension(tr("App icon size"), BarSize::Icon);
+                l.shortcut(tr("Start icon"), tr("These options apply to all displays."), tr("Start and search"), Page::Search);
                 l.pick(tr("Place on the screen"), "", &[(tr("Bottom"), Edge::Bottom), (tr("Top"), Edge::Top)].map(|(label, edge)| (label, bar.edge == edge, edit_style(st, move |b| b.edge = edge))));
             }
             if p == Page::Bar {
                 l.section(tr("Display options"));
             }
+            let mode_top = l.a.y;
             if p == Page::Bar || bar.icons_only {
                 l.style_switch(tr("Icons only"), tr("Show only app icons. Turn off to restore your layout."), bar.icons_only, |b| b.icons_only ^= true);
             }
@@ -692,6 +839,16 @@ fn rows(l: &mut List, p: Page) {
                 }
                 l.parts(&[(BarPart::Background, tr("Bar background")), (BarPart::Shadow, tr("Shadow"))]);
             } else if p != Page::Bar {
+                let r = rect(0., mode_top, l.a.w, l.a.y - mode_top).inset(0., 3.);
+                if p == Page::BarIslands {
+                    for &i in Island::ALL {
+                        l.record(island_name(i), tr("Icons only"), r);
+                    }
+                } else {
+                    for title in [tr("Equalizer"), tr("Current track"), tr("Date"), tr("Time"), tr("Album cover"), tr("Track title and artist")] {
+                        l.record(title, tr("Icons only"), r);
+                    }
+                }
                 return;
             }
             l.style_switch(tr("Magnify icons"), "", bar.magnify, |b| b.magnify ^= true);
@@ -700,7 +857,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.button(
                 tr("Size"),
-                "",
+                tr("Resets bar width, app group width, bar height and icon size."),
                 tr("Restore defaults"),
                 Act::Set(edit_style(st, |bar| {
                     let default = BarStyle::default();
@@ -750,6 +907,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::BarBehavior => {
             l.note(tr("These options apply to all displays."));
+            l.note(tr("Drag settings or a widget with the middle mouse button. Release with Shift to keep it behind windows. Right-click to change layers."));
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
             l.pick(
                 tr("Hide by itself"),
@@ -769,17 +927,60 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Home => {
-            l.section(tr("What the pill opens"));
-            l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-            l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
-            l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
-            l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.section(tr("What to show in Today"));
+            let h = &cfg.home;
+            let choices: Vec<Pick> = [(Tab::Stash, tr("Stash"), h.stash), (Tab::Todo, tr("To do"), h.todo), (Tab::Notes, tr("Notifications"), h.notifications)]
+                .into_iter()
+                .filter(|i| i.2)
+                .map(|(tab, name, _)| (name, Some(tab) == h.first_tab(), Rc::new(move |c: &mut Config| c.home.start_tab = tab) as Change))
+                .collect();
+            if !choices.is_empty() {
+                l.pick(tr("Open on tab"), "", &choices);
+            }
+            let history = if cfg.feeds.clipboard { tr("Clipboard history is on") } else { tr("Clipboard history is off") };
+            let mut toggle = |name, hint, on, change: fn(&mut Config)| {
+                let start = l.ui.out.spots.len();
+                l.toggle(tr(name), hint, on, change);
+                l.link(start, PreviewTarget::Today(name));
+            };
+            toggle("Music", "", h.media, |c| c.home.media ^= true);
+            toggle("Timer and focus", "", h.timer, |c| c.home.timer ^= true);
+            toggle("Show clipboard tab", history, h.stash, |c| c.home.stash ^= true);
+            toggle("To do", "", h.todo, |c| c.home.todo ^= true);
+            toggle("Notifications", "", h.notifications, |c| c.home.notifications ^= true);
+            toggle("Calendar", "", h.calendar, |c| c.home.calendar ^= true);
+            l.shortcut(tr("Clipboard history"), "", tr("Privacy"), Page::Privacy);
+            l.shortcut(tr("Greeting"), "", tr("Language and time"), Page::General);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
         Page::Search => {
+            let title = tr("Start icon");
+            let r = l.a.cut_top(76.).inset(0., 3.);
+            l.record(title, tr("Prism"), r);
+            l.note(tr("These options apply to all displays."));
+            if !l.dry {
+                let ui = &mut l.ui;
+                for ((icon, label), mut cell) in [(StartIcon::Layers, "Layers"), (StartIcon::Prism, tr("Prism"))].into_iter().zip(r.columns(2, 8.)) {
+                    let on = icon == cfg.look.start_icon;
+                    ui.tile(cell, ROW_RADIUS, if on { ui.c.accent.alpha(0.18) } else { ui.c.card });
+                    if on {
+                        ui.p.stroke(cell, ROW_RADIUS, 1.5, ui.c.accent);
+                        ui.p.icon(g::CHECK, rect(cell.right() - 34., cell.y, 26., cell.h), 13., ui.c.accent);
+                    }
+                    let spot = ui.spot(cell, label, ROW_RADIUS, Act::Set(Rc::new(move |cfg| cfg.look.start_icon = icon)));
+                    spot.role = Role::Radio(on);
+                    spot.detail = title.into();
+                    let compact = cell.w < 210.;
+                    let size = if compact { 32. } else { 42. };
+                    crate::brand::start(ui.p, cell.cut_left(size + 20.).center(size, size), st, icon);
+                    cell.cut_right(if on { 32. } else { 6. });
+                    if !compact {
+                        ui.text(title, cell.offset(0., -11.), 12., 400, ui.c.dim);
+                    }
+                    ui.text(label, cell.offset(0., if compact { 0. } else { 10. }), 14., 600, ui.c.text);
+                }
+            }
             l.section(tr("Search"));
             l.pick(
                 tr("Search the web with"),
@@ -827,6 +1028,12 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            if !cfg.feeds.clipboard {
+                l.shortcut(tr("Clipboard history"), "", tr("Privacy"), Page::Privacy);
+            }
+            if l.index.is_some() {
+                return; // The keyboard reference duplicates the settings above.
+            }
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -1067,6 +1274,9 @@ fn glass_adjustments(l: &mut List, tint: f32, refraction: f32) {
 
 fn appearance(l: &mut List) {
     let st = l.ui.st;
+    if st.cfg.general.resource_mode.opaque() {
+        l.note(tr("This mode uses an opaque surface. Your glass settings are saved."));
+    }
     let look = &st.cfg.look;
     let view_height = H.min(l.ui.ctx.h - 90.0) - 129.0;
     let liquid = l.ui.liquid();
@@ -1117,11 +1327,16 @@ fn appearance(l: &mut List) {
 
 fn effects(l: &mut List) {
     let st = l.ui.st;
+    if st.cfg.general.resource_mode.opaque() {
+        l.button(tr("Blur"), tr("This mode uses an opaque surface. Your glass settings are saved."), tr("Graphics and performance"), Act::Open(What::Settings(Page::Resources)));
+        return;
+    }
     let look = &st.cfg.look;
     let liquid = l.ui.liquid();
     let tint = (look.tint - 0.3) / 0.65;
     let inline_preset = l.a.w >= 270.;
     if liquid {
+        l.note(tr("Blur and colour fringe range from 0 to 200%. The standard value is 100%."));
         if !inline_preset {
             l.pick(tr("Glass preset"), "", picks!(look.liquid_preset, look.liquid_preset; "Layers" => LiquidPreset::Layers, "Smooth" => LiquidPreset::Smooth));
         }
@@ -1139,9 +1354,9 @@ fn effects(l: &mut List) {
         }
         return;
     } else if look.glass == Glass::Liquid {
-        l.note(tr("Turn on transparency effects in Windows to use Liquid Glass."));
+        l.button(tr("Blur"), tr("Turn on transparency effects in Windows to use Liquid Glass."), tr("Windows settings"), Act::Url("ms-settings:easeofaccess-visualeffects".into()));
     } else {
-        l.button(tr("Material"), tr("Choose Liquid Glass to adjust blur and refraction."), tr("Appearance"), Act::Open(What::Settings(Page::Look)));
+        l.button(tr("Blur"), tr("Choose Liquid Glass to adjust blur and refraction."), tr("Appearance"), Act::Open(What::Settings(Page::Look)));
     }
     let width = (l.a.w * 0.46).min(260.0);
     if let Some(mut q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), width) {

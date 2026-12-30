@@ -18,7 +18,9 @@ pub(super) struct Source {
     html: Option<String>,
     url: Option<String>,
     domains: Vec<String>,
-    sent: RefCell<String>,
+    sent: RefCell<Option<crate::mods::View>>,
+    #[cfg(test)]
+    serializations: Cell<u32>,
     muted: Cell<bool>,
 }
 impl Source {
@@ -34,6 +36,8 @@ impl Source {
             url: spec.url.clone(),
             domains: spec.domains.clone(),
             sent: RefCell::default(),
+            #[cfg(test)]
+            serializations: Cell::new(0),
             muted: Cell::new(false),
         }
     }
@@ -218,6 +222,7 @@ impl App {
         self.st.web_errors.retain(|&n| self.shown.pin_for(&What::Widget(Island::Mod(n))).is_some());
     }
     fn hovered_mod(&self) -> Option<(u16, Rect)> {
+        self.st.cfg.general.resource_mode.preload_ms()?;
         let (input, slot, place) = self.hover?;
         if self.shown.held.is_some() || self.shown.menu.is_some() || self.game.is_some() {
             return None;
@@ -225,7 +230,7 @@ impl App {
         let screen = self.screens.iter().find(|s| s.input == input)?;
         let n = match (&screen.surface(slot)?.what, self.panel()) {
             (What::Island(Island::Mod(n)), None) => *n,
-            (What::Island(Island::Pill), None) | (What::Home, Some(What::Home)) => {
+            (What::Island(Island::Pill), None) | (What::Home(_), Some(What::Home(_))) => {
                 let Act::Mod(Action::Click(n)) = screen.spot(slot, place?)?.0.act else { return None };
                 n
             }
@@ -253,9 +258,9 @@ impl App {
             return;
         }
         self.cancel_mod_hover();
-        if let Some(slot) = next {
+        if let (Some(slot), Some(delay)) = (next, self.st.cfg.general.resource_mode.preload_ms()) {
             self.st.mods.hover = Some(Hover { slot, ready: false });
-            self.after(Tick::ModPrime, 120);
+            self.after(Tick::ModPrime, delay);
         }
     }
     fn create_mod_web(&self, n: u16, prime: Option<Rect>) -> Result<Music> {
@@ -388,7 +393,7 @@ impl App {
         let area = surface::px(views::extensions::body(panel.rect), screen.scale);
         let origin = surface::px(panel.rect, screen.scale);
         let ready = panel.glass.settles_at();
-        let input = screen.input;
+        let input = screen.input_for(slot);
         let scale = screen.scale;
         if let (Some(live), Some(host)) = (p.live.get(), panel.page.music_host.as_ref()) {
             if live.mount(host, area.offset(-origin.x, -origin.y), views::extensions::WEB_RADIUS * scale).is_err() {
@@ -398,11 +403,15 @@ impl App {
         }
         let src = p.extension.get().unwrap();
         if src.html.is_some() {
-            let state = serde_json::to_string(&self.st.mods.get(n).unwrap().view).unwrap_or_default();
-            if state != *src.sent.borrow() {
+            let view = &self.st.mods.get(n).unwrap().view;
+            // A pinned panel is synchronized even on unrelated animation frames.
+            if src.sent.borrow().as_ref() != Some(view) {
                 if let Some(web) = p.controller().and_then(|c| unsafe { c.CoreWebView2().ok() }) {
+                    #[cfg(test)]
+                    src.serializations.set(src.serializations.get() + 1);
+                    let state = serde_json::to_string(view).unwrap_or_default();
                     if unsafe { web.PostWebMessageAsJson(&HSTRING::from(&state)) }.is_ok() {
-                        src.sent.replace(state);
+                        src.sent.replace(Some(view.clone()));
                     }
                 }
             }
@@ -487,6 +496,13 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
     app.point(0, Some((pill.rect.x + button.cx(), pill.rect.y + button.cy())));
     assert!(app.waiting(Tick::ModPrime));
     assert!(!app.waiting(Tick::MusicPrime));
+    app.set(|c| c.general.resource_mode = smooth_core::config::ResourceMode::Performance);
+    app.hover_mod();
+    app.prime_mod();
+    assert!(!app.waiting(Tick::ModPrime) && app.st.mods.hover.is_none() && app.web_panel.0.is_none(), "hover started a mod in Performance mode");
+    app.set(|c| c.general.resource_mode = smooth_core::config::ResourceMode::Balanced);
+    app.hover_mod();
+    assert!(app.waiting(Tick::ModPrime));
     app.prime_mod();
     let hidden = wait(&mut app, local, "0", false)?;
     let generation = app.web_panel.0.as_ref().unwrap().extension.get().unwrap().generation;
@@ -494,11 +510,18 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
     app.mods_action(Action::Click(local), at);
     let web = wait(&mut app, local, "0", true)?;
     assert_eq!(web, hidden);
+    let serializations = |app: &App| app.web_panel.0.as_ref().unwrap().extension.get().unwrap().serializations.get();
+    let before = serializations(&app);
+    for _ in 0..60 {
+        app.sync_mod_web();
+    }
+    assert_eq!(serializations(&app), before, "unchanged HTML panel serialized state on every frame");
     let old = app.web_panel.0.as_ref().unwrap().extension.get().unwrap().generation;
     unsafe {
         web.ExecuteScript(w!("document.getElementById('plus').click()"), None)?;
     }
     wait(&mut app, local, "1", true)?;
+    assert_eq!(serializations(&app), before + 1, "post the updated HTML state exactly once");
     // Middle-click inside the actual child HWND, not just the native title.
     let player = app.web_panel.0.as_ref().unwrap();
     unsafe {
@@ -532,6 +555,16 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
     // A native menu above a pinned WebView must receive the pointer.
     let panel = app.screens[0].surface(slot).unwrap().rect;
     let child = app.pinned_web[&local].0.as_ref().unwrap().hwnd;
+    for desktop in [true, false] {
+        app.desktop_pin(slot, desktop);
+        app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+        app.sync_mod_web();
+        let parent = app.screens[0].input_for(slot);
+        assert_eq!(parent != app.screens[0].input, desktop);
+        assert_eq!(unsafe { GetParent(child)? }, smooth_platform::util::hwnd(parent));
+        app.screens[0].release_empty_desktop();
+        assert_eq!(app.pinned_web[&local].0.as_ref().unwrap().hwnd, child);
+    }
     let inside_child = |x: i32, y: i32| unsafe {
         use windows::Win32::Graphics::Gdi::*;
         let region = CreateRectRgn(0, 0, 0, 0);
@@ -607,14 +640,14 @@ fn mod_web_local_and_remote_profiles() -> Result<()> {
     assert!(app.web_panel.0.is_none());
     app.point(0, None);
     app.st.cfg.bar.floating_panels = true;
-    app.open(What::Home, Some(at.monitor), None);
+    app.open(What::Home(Island::Status), Some(at.monitor), None);
     app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
     let home = app.screens[0].surface(Slot::Pop).unwrap();
     let shortcut = home.page.out.spots.iter().find(|s| matches!(s.act, Act::Mod(Action::Click(n)) if n == local)).unwrap().r;
     app.point(0, Some((home.rect.x + shortcut.cx(), home.rect.y + shortcut.cy())));
     assert!(app.waiting(Tick::ModPrime));
     app.prime_mod();
-    assert!(app.web_panel.0.is_some() && app.panel() == Some(&What::Home));
+    assert!(app.web_panel.0.is_some() && app.panel() == Some(&What::Home(Island::Status)));
     app.mods_action(Action::Option(local, "preload".into()), at);
     assert!(app.web_panel.0.is_none() && app.st.mods.hover.is_none());
     Ok(())

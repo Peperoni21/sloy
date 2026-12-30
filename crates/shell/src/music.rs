@@ -25,6 +25,7 @@ use windows::UI::Composition::Compositor;
 mod policy;
 use policy::{allowed, WIDGET_SCRIPT};
 const CS2_IDLE: Duration = Duration::from_secs(180);
+const UNUSED_PRELOAD: Duration = Duration::from_secs(30);
 const HOVER_WINDOW: Duration = Duration::from_millis(200);
 const HOVER_STEP_MS: u64 = 40;
 
@@ -96,12 +97,16 @@ impl App {
             p.end_prime(p.phase.get() == Phase::Ready);
         }
         self.st.music_failed = self.music.begin(self.link_host(), policy::home(), Some(self.gfx.compositor.clone())).is_err();
+        if let Some(p) = &self.music.0 {
+            p.unopened_until.set(None);
+        }
         self.st.music_preview = self.music.0.as_ref().and_then(|p| p.last_frame.borrow().as_ref().map(Rc::downgrade)).unwrap_or_default();
         self.cancel(Tick::Music);
     }
 
     pub fn hover_music(&mut self, over: bool) {
-        if !over || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.mods.music() || !self.st.mods.music_option("preload") {
+        let delay = self.st.cfg.general.resource_mode.preload_ms();
+        if !over || delay.is_none() || matches!(self.panel(), Some(What::Welcome(_))) || !self.st.mods.music() || !self.st.mods.music_option("preload") {
             self.cancel(Tick::MusicHover);
             self.cancel(Tick::MusicPrime);
             self.cancel(Tick::MusicCool);
@@ -111,16 +116,18 @@ impl App {
             }
             return;
         }
-        if self.music.0.is_none() {
-            // Crossing the taskbar briefly should not launch a browser.
-            self.later(Tick::MusicPrime, 120);
+        if self.music.0.is_none() || self.st.cfg.general.resource_mode == smooth_core::config::ResourceMode::Balanced {
+            // Crossing the taskbar briefly should not launch or wake a browser.
+            if let Some(ms) = delay {
+                self.later(Tick::MusicPrime, ms);
+            }
         } else {
             self.prime_music();
         }
     }
 
     pub fn prime_music(&mut self) {
-        if !self.st.mods.music() || !self.st.mods.music_option("preload") {
+        if self.st.cfg.general.resource_mode.preload_ms().is_none() || !self.st.mods.music() || !self.st.mods.music_option("preload") {
             return;
         }
         let Some((win, crate::overlay::Slot::Bar(Island::Pill), _)) = self.hover else { return };
@@ -143,11 +150,14 @@ impl App {
         }
         let zoom = unsafe { (body.w as f64 * 96.0 / GetDpiForWindow(util::hwnd(win)).max(96) as f64 / 1080.).clamp(0.42, 1.) };
         p.prime.set(Some((body, zoom)));
+        if p.unopened_until.get().is_some() {
+            p.unopened_until.set(Some(Instant::now() + UNUSED_PRELOAD));
+        }
         if let Some(c) = p.controller() {
             let _ = p.wake(&c);
         }
         self.later(Tick::MusicCool, 8000);
-        if self.motion.reduced || !self.st.look.transparency || self.st.cfg.look.glass == smooth_core::config::Glass::Solid {
+        if self.motion.reduced || !self.st.look.transparency || self.st.material() == smooth_core::config::Glass::Solid {
             return;
         }
         let Some(p) = &self.music.0 else { return };
@@ -212,7 +222,7 @@ impl App {
             self.music.hide();
             return;
         };
-        let (parent, scale) = (screen.input, screen.scale);
+        let (parent, scale) = (screen.input_for(slot), screen.scale);
         let Some(p) = &self.music.0 else { return };
         p.detachable.set(active.is_some_and(|panel| panel.what == What::Music));
         if p.phase.get() == Phase::Ready {
@@ -254,7 +264,7 @@ impl App {
         if p.phase.get() != Phase::Ready || !self.shown.showing(&What::Music) || !p.detachable.get() {
             return;
         }
-        let Some(screen) = self.screens.iter().find(|s| s.input == parent) else { return };
+        let Some(screen) = self.screens.iter().find(|s| s.owns_input(parent)) else { return };
         let slot = self.shown.pin_for(&What::Music).map_or_else(|| crate::overlay::Slot::music(&self.st), |pin| pin.slot);
         let Some(light) = screen.surface(slot).and_then(|s| s.page.reflection.as_ref()) else { return };
         let Some(web) = p.controller().and_then(|c| unsafe { c.CoreWebView2().ok() }) else { return };
@@ -280,6 +290,8 @@ struct Player {
     extension: std::cell::OnceCell<extensions::Source>,
     live: std::cell::OnceCell<live::Live>,
     idle: GameIdle,
+    /// Only speculative loads can expire. An explicit open clears this permanently.
+    unopened_until: Cell<Option<Instant>>,
     hwnd: HWND,
     host: HWND,
     phase: Cell<Phase>,
@@ -296,6 +308,10 @@ struct Player {
 impl Music {
     fn release_if_idle(&mut self, now: Instant, game: Option<u32>, busy: bool, still_running: impl FnOnce(u32) -> bool) {
         let Some(p) = &self.0 else { return };
+        if game.is_none() && !busy && p.prime.get().is_none() && p.placed.get().is_none() && p.unopened_until.get().is_some_and(|t| now >= t) && p.paused() {
+            self.0 = None;
+            return;
+        }
         let paused = game.is_some() && !busy && p.placed.get().is_none() && p.paused();
         if p.idle.due(now, game, paused) {
             // The window list may lag process exit. Recheck before closing the
@@ -332,7 +348,7 @@ impl Music {
         unsafe {
             let _ = ShowWindow(p.hwnd, SW_HIDE);
             if let Some(c) = p.controller() {
-                let _ = c.SetIsVisible(false);
+                let _ = p.visibility(&c, false);
             }
             // The input window can be destroyed on a display change.
             if SetParent(p.hwnd, Some(p.host)).is_err() {
@@ -353,6 +369,7 @@ impl Player {
             hwnd,
             host,
             idle: GameIdle::default(),
+            unopened_until: Cell::new(Some(Instant::now() + UNUSED_PRELOAD)),
             phase: Cell::new(Phase::Loading),
             view: RefCell::new(None),
             placed: Cell::new(None),
@@ -367,18 +384,33 @@ impl Player {
         Ok(player)
     }
 
+    // Keep playback, sign-in and the document alive. Older runtimes can
+    // still hide the controller even if they lack the memory hint.
+    fn visibility(&self, c: &ICoreWebView2Controller, visible: bool) -> Result<()> {
+        unsafe {
+            c.SetIsVisible(visible)?;
+            if self.extension.get().is_none() {
+                if let Ok(web) = c.CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_19>()) {
+                    let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+                    let _ = web.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn wake(&self, c: &ICoreWebView2Controller) -> Result<()> {
         let Some((r, zoom)) = self.prime.get() else { return Ok(()) };
         unsafe {
             c.SetBoundsAndZoomFactor(RECT { right: r.w as i32, bottom: r.h as i32, ..Default::default() }, zoom)?;
-            c.SetIsVisible(true)
+            self.visibility(c, true)
         }
     }
 
     fn end_prime(&self, opening: bool) {
         if self.prime.take().is_some() && !opening && self.placed.get().is_none() {
             if let Some(c) = self.controller() {
-                let _ = unsafe { c.SetIsVisible(false) };
+                let _ = self.visibility(&c, false);
             }
         }
     }
@@ -392,7 +424,7 @@ impl Player {
     fn start_hover(&self, web: &ICoreWebView2, script: &str) -> Result<()> {
         let controller = self.controller().ok_or_else(|| Error::from(E_FAIL))?;
         unsafe {
-            controller.SetIsVisible(true)?;
+            self.visibility(&controller, true)?;
             self.hover.set(Some(Instant::now()));
             let call = web.ExecuteScript(&HSTRING::from(script), None);
             if call.is_err() {
@@ -424,7 +456,7 @@ impl Player {
     fn stop_hover(&self) {
         if self.hover.take().is_some() && self.placed.get().is_none() && self.prime.get().is_none() {
             if let Some(c) = self.controller() {
-                let _ = unsafe { c.SetIsVisible(false) };
+                let _ = self.visibility(&c, false);
             }
         }
     }
@@ -455,13 +487,14 @@ impl Player {
                 SetParent(self.hwnd, Some(util::hwnd(parent)))?;
             }
             self.placed.set(next);
+            self.unopened_until.set(None);
             SetWindowPos(self.hwnd, Some(HWND_TOP), area.x as i32, area.y as i32, w, h, SWP_NOACTIVATE)?;
             self.occlusion.borrow_mut().clear();
             self.clip(area, scale, &[]);
             let dip = area.w as f64 * 96.0 / GetDpiForWindow(self.hwnd).max(96) as f64;
             c.NotifyParentWindowPositionChanged()?;
             c.SetBoundsAndZoomFactor(RECT { right: w, bottom: h, ..Default::default() }, if self.extension.get().is_some() { 1.0 } else { (dip / 1080.0).clamp(0.42, 1.0) })?;
-            c.SetIsVisible(true)?;
+            self.visibility(&c, true)?;
         }
         Ok(())
     }
@@ -473,7 +506,7 @@ impl Player {
     }
 
     fn present_in(&self, screen: &crate::overlay::Overlay, slot: crate::overlay::Slot, area: Rect) -> Result<()> {
-        self.present(screen.input, area, screen.scale)?;
+        self.present(screen.input_for(slot), area, screen.scale)?;
         let holes = screen.web_occlusion(slot, area);
         if holes != *self.occlusion.borrow() {
             self.clip(area, screen.scale, &holes);
@@ -762,6 +795,117 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "isolated, offline WebView2 memory probe"]
+    fn resource_parked_webview_keeps_document_and_releases_caches() -> Result<()> {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::ProcessStatus::*;
+        use windows::Win32::System::Threading::*;
+        assert!(util::home_override().is_some() && !util::data_dir().exists());
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            win::register()?;
+            let host = win::host()?;
+            let (show, input) = win::pair(-20000, -20000, 640, 480)?;
+            let mut music = Music::default();
+            music.begin(host, "about:blank", None)?;
+            let player = music.0.as_ref().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let pump = |ms| {
+                let end = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < end {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    assert!(Instant::now() < deadline, "WebView2 timed out");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            while player.phase.get() == Phase::Loading {
+                pump(20);
+            }
+            assert_eq!(player.phase.get(), Phase::Ready);
+            let now = Instant::now();
+            let report = |web: &ICoreWebView2, stage: &str| -> Result<Vec<u32>> {
+                let processes = web.cast::<ICoreWebView2_2>()?.Environment()?.cast::<ICoreWebView2Environment8>()?.GetProcessInfos()?;
+                let (mut count, mut private, mut resident) = (0, 0, 0);
+                let mut pids = Vec::new();
+                processes.Count(&mut count)?;
+                for i in 0..count {
+                    let mut pid = 0;
+                    processes.GetValueAtIndex(i)?.ProcessId(&mut pid)?;
+                    pids.push(pid as u32);
+                    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32)?;
+                    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+                    let result = GetProcessMemoryInfo(h, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+                    CloseHandle(h)?;
+                    result?;
+                    private += c.PrivateUsage;
+                    resident += c.WorkingSetSize;
+                }
+                eprintln!("WebView2 {stage} processes={count} private={:.1} MiB summed WS={:.1} MiB", private as f64 / 1048576., resident as f64 / 1048576.);
+                Ok(pids)
+            };
+            pump(1000);
+            let pids = report(&player.controller().unwrap().CoreWebView2()?, "unused")?;
+            assert!(!pids.is_empty());
+            let handles = pids.into_iter().map(|pid| OpenProcess(PROCESS_SYNCHRONIZE, false, pid)).collect::<Result<Vec<_>>>()?;
+            music.release_if_idle(now + Duration::from_secs(25), None, false, |_| unreachable!());
+            assert!(music.0.is_some(), "do not discard a recent preload");
+            music.release_if_idle(now + Duration::from_secs(31), None, true, |_| unreachable!());
+            assert!(music.0.is_some(), "busy player discarded");
+            music.release_if_idle(now + Duration::from_secs(32), None, false, |_| unreachable!());
+            assert!(music.0.is_none(), "an unused hover retained the browser");
+            for h in handles {
+                while WaitForSingleObject(h, 0) == WAIT_TIMEOUT {
+                    pump(20);
+                }
+                assert_eq!(WaitForSingleObject(h, 0), WAIT_OBJECT_0);
+                CloseHandle(h)?;
+            }
+            eprintln!("WebView2 unused after expiry: all processes exited");
+            music.begin(host, "about:blank", None)?;
+            let player = music.0.as_ref().unwrap();
+            while player.phase.get() == Phase::Loading {
+                pump(20);
+            }
+            assert_eq!(player.phase.get(), Phase::Ready);
+            let area = smooth_core::rect(0., 0., 640., 480.);
+            player.present(input, area, 1.)?;
+            let web = player.controller().unwrap().CoreWebView2()?;
+            let engine = web.cast::<ICoreWebView2_19>()?;
+            let target = || -> Result<_> {
+                let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL;
+                engine.MemoryUsageTargetLevel(&mut level)?;
+                Ok(level)
+            };
+            web.ExecuteScript(w!("document.title='retained'; document.body.textContent='Layers'"), None)?;
+            pump(2500);
+            report(&web, "open")?;
+            assert_eq!(target()?, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            music.hide();
+            pump(4000);
+            report(&web, "hidden")?;
+            assert_eq!(target()?, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            let mut opened = Music(Some(player.clone()));
+            opened.release_if_idle(now + Duration::from_secs(1800), None, false, |_| unreachable!());
+            assert!(opened.0.is_some(), "a deliberately opened document must survive");
+            player.present(input, area, 1.)?;
+            assert_eq!(target()?, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            let mut title = PWSTR::null();
+            web.DocumentTitle(&mut title)?;
+            assert_eq!(util::take(title), "retained");
+            drop(opened);
+            drop(music);
+            win::destroy(input);
+            win::destroy(show);
+            win::destroy(host);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "uses the Windows desktop and a fresh profile with an offline WebView fixture"]
     fn setup_wizard_reuses_player_and_saves_choices() -> Result<()> {
         use crate::{app::Run, overlay::Slot};
@@ -830,6 +974,9 @@ mod tests {
         assert_eq!(app.st.cfg.look.theme, Theme::Light);
         assert_eq!(app.st.cfg.bar.edge, Edge::Top);
         press(&mut app, tr("Continue"))?;
+        press(&mut app, tr("Performance mode"))?;
+        assert_eq!(app.st.glass_rate(app.st.monitor), app.st.requested_glass_rate(app.st.monitor).min(60.));
+        press(&mut app, tr("Continue"))?;
         press(&mut app, tr("Yandex Music in the pill"))?;
         assert!(!app.st.mods.music());
         press(&mut app, tr("Yandex Music in the pill"))?;
@@ -872,6 +1019,7 @@ mod tests {
         assert!(app.panel().is_none());
         let cfg = Config::load(&path);
         assert!(cfg.general.setup_complete);
+        assert_eq!(cfg.general.resource_mode, smooth_core::config::ResourceMode::Performance);
         assert!(!cfg.general.startup_sound);
         assert_eq!(cfg.look.theme, Theme::Light);
         assert_eq!(cfg.look.glass, Glass::Liquid);

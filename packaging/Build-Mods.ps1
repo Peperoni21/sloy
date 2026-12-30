@@ -1,6 +1,6 @@
 # Package a clean build. Always select a new distribution name for a new build.
 [CmdletBinding()]
-param([string]$Name, [switch]$LegacyAlias)
+param([string]$Name)
 $ErrorActionPreference='Stop'
 $Root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $Root
@@ -15,13 +15,14 @@ try {
     New-Item -ItemType Directory -Path $Dest | Out-Null
     Copy-Item -LiteralPath 'target/release/layers.exe','packaging/LIQUID-RELEASE.md','LICENSE','YANDEX-MUSIC.md','AGENTS.md','crates/compose/fonts/Onest-OFL.txt' -Destination $Dest
     Copy-Item -LiteralPath 'crates/compose/fonts/LICENSE.txt' -Destination (Join-Path $Dest 'Inter-LICENSE.txt')
-    if ($LegacyAlias) { Copy-Item -LiteralPath 'target/release/layers.exe' -Destination (Join-Path $Dest 'sloy.exe') }
     if (Test-Path -LiteralPath 'target/release/WebView2Loader.dll') { Copy-Item -LiteralPath 'target/release/WebView2Loader.dll' -Destination $Dest }
     & ./packaging/Stage-Mods.ps1 -Profile release -Destination $Dest
     New-Item -ItemType Directory -Path "$Dest/docs" | Out-Null
-    Copy-Item -LiteralPath 'docs/MODS.md','docs/MODS-PLAN.md','docs/smooth-mod.d.ts','docs/RELEASE-1.0.md','docs/LIQUID-GLASS.md','docs/PERFORMANCE.md','docs/USER-GUIDE.md','docs/HEADLESS.md' -Destination "$Dest/docs"
+    Copy-Item -LiteralPath 'docs/MODS.md','docs/MODS-PLAN.md','docs/smooth-mod.d.ts','docs/RELEASE-1.0.md','docs/LIQUID-GLASS.md','docs/PERFORMANCE.md','docs/USER-GUIDE.md','docs/MENU.ru.md','docs/HEADLESS.md' -Destination "$Dest/docs"
     New-Item -ItemType Directory -Path "$Dest/docs/images" | Out-Null
-    Copy-Item -LiteralPath 'docs/images/layers-desktop.jpg' -Destination "$Dest/docs/images"
+    Copy-Item -LiteralPath 'crates/shell/res/start-prism.png' -Destination "$Dest/docs/images"
+    Copy-Item -LiteralPath 'docs/START-PRISM.md','docs/graphics-methods.csv','docs/graphics-motion.csv','docs/graphics-idle.csv','docs/graphics-sources.csv','docs/graphics-timestamps.csv' -Destination "$Dest/docs"
+    Copy-Item -LiteralPath 'docs/images/layers-desktop.jpg','docs/images/resources-settings.png','docs/images/resources-welcome.png' -Destination "$Dest/docs/images"
     foreach ($Example in 'counter','web-example','window-tools') {
         $Folder=Join-Path $Dest "examples/mods/$Example"
         New-Item -ItemType Directory -Path $Folder | Out-Null
@@ -37,6 +38,7 @@ try {
     try {
         $Sources=@(Get-Item -Force -LiteralPath $Top)
         $Sources+=Get-Item -LiteralPath 'examples/scene.json'
+        $Sources+=Get-Item -LiteralPath 'docs/graphics-methods.csv','docs/graphics-motion.csv','docs/graphics-idle.csv','docs/graphics-sources.csv','docs/graphics-timestamps.csv'
         $Sources+=Get-ChildItem -File -Recurse -Force -LiteralPath $Dirs | Where-Object {
             $Relative=[IO.Path]::GetRelativePath($Root,$_.FullName)
             $Relative -notmatch '(^|[\\/])(target|out|node_modules|\.git|__pycache__)[\\/]' -and
@@ -49,6 +51,9 @@ try {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Archive,$File.FullName,$Relative) | Out-Null
         }
     } finally { $Archive.Dispose() }
+    if (Get-ChildItem -LiteralPath $Dest -File -Force -Recurse -Filter 'sloy.exe') {
+        throw 'Unexpected sloy.exe in distribution. Ship only layers.exe as the shell.'
+    }
     [IO.Compression.ZipFile]::CreateFromDirectory($Dest,"$Dest.zip",[IO.Compression.CompressionLevel]::Optimal,$true)
     Get-FileHash -LiteralPath "$Dest.zip"
 } finally { Pop-Location }

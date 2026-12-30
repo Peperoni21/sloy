@@ -58,7 +58,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         ui.st.preview_edge.value(Instant::now()).clamp(0.0, 1.0)
     };
     let h = (cfg.row_height() * 0.85).clamp(29., 48.);
-    let depth = match look.glass {
+    let depth = match ui.st.material() {
         _ if !ui.st.look.transparency => 0.0,
         Glass::Liquid => look.refraction,
         Glass::Live => 0.22,
@@ -66,11 +66,13 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         Glass::Solid => 0.0,
     };
     let size = (r.h - 60.0).min(r.w * 0.40).max(1.0);
-    let liquid = ui.st.look.transparency && look.glass == Glass::Liquid;
+    let liquid = ui.st.look.transparency && ui.st.material() == Glass::Liquid;
     let windows = liquid && (look.refract_windows || c.optics.smooth);
     let mark = r.center(size, size).offset(0.0, (0.5 - edge) * if windows { -8.0 } else { h + 8.0 });
     let logo = |p: &Painter| {
-        p.glow(mark.center(size * 1.75, size * 0.95), c.accent.alpha(0.34));
+        if !ui.st.flat() {
+            p.glow(mark.center(size * 1.75, size * 0.95), c.accent.alpha(0.34));
+        }
         crate::brand::panes(p, mark, &c, depth, look.tint);
     };
     logo(ui.p);
@@ -114,7 +116,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
             return;
         }
         let q = a.h / 2.0;
-        if cfg.shows(BarPart::Shadow) {
+        if !ui.st.flat() && cfg.shows(BarPart::Shadow) {
             ui.p.fill(a.offset(0.0, 3.0), q, Color::BLACK.alpha(0.24));
         }
         if let Some(image) = &preview {
@@ -122,7 +124,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
                 return;
             }
         }
-        match look.glass {
+        match ui.st.material() {
             _ if !ui.st.look.transparency => ui.p.fill(a, q, c.solid),
             Glass::Solid => ui.p.fill(a, q, c.solid),
             Glass::Wallpaper => {
@@ -147,7 +149,7 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         draw_glass(Island::Apps, identity);
         let mut app = identity.inset(8.0, 0.0);
         if start {
-            crate::brand::mark(ui.p, app.cut_left(18.0).center(16.0, 16.0), &c);
+            crate::brand::start(ui.p, app.cut_left(18.0).center(18.0, 18.0), ui.st, look.start_icon);
             app.cut_left(5.0);
         }
         if icons && app.w > 16.0 {

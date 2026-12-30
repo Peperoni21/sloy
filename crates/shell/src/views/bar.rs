@@ -89,7 +89,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.detail = detail(st, ctx, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        s.tip = if matches!(s.act, Act::Toggle(What::Home(_))) { Some(tr("Open Today").into()) } else { (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone()) };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
     if !st.bar_background(ctx.monitor, i) {
@@ -138,12 +138,12 @@ fn whole(st: &State, ctx: Ctx, i: Island) -> Option<(String, Act)> {
             }
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
+                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home(i)), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
-            Pill::Media if st.bar_on(ctx.monitor).show_track && st.bar_on(ctx.monitor).track_title => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
-            _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
+            Pill::Media if st.bar_on(ctx.monitor).show_track && st.bar_on(ctx.monitor).track_title => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home(i))),
+            _ => (tr("Today").to_string(), Act::Toggle(What::Home(i))),
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
@@ -276,13 +276,83 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+// Share the gap between neighbouring icons. On a compact bar every pixel
+// belongs to a single target, even when some status icons are hidden.
+fn quick_icons(f: &mut Flow, st: &State, bar: &BarStyle) {
+    let c = f.c;
+    let mic = bar.shows(Part::Microphone) && !st.in_use.microphone.is_empty();
+    let camera = bar.shows(Part::Camera) && !st.in_use.camera.is_empty();
+    let network = bar.shows(Part::Network);
+    let volume = bar.shows(Part::Volume);
+    let battery = st.battery.as_ref().filter(|_| bar.shows(Part::Battery) || bar.shows(Part::Charge));
+    let mut before = 9.;
+    let mut part = |target, after: f32, draw: &mut dyn FnMut(&mut Flow)| {
+        let start = f.x;
+        f.gap(before);
+        draw(f);
+        f.gap(after);
+        before = after;
+        let Some(ui) = &mut f.ui else { return };
+        let (label, detail, hint, alt) = match target {
+            Quick::Sound => {
+                let level = if st.sound.muted { tr("Muted").into() } else { percent(st.sound.volume) };
+                (tr("Volume"), level, tr("Right-click for the mixer and output devices"), Act::Open(What::Quick(target)))
+            }
+            Quick::Connections => {
+                let name = if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name };
+                (tr("Network"), name.to_string(), tr("Right-click for Internet and Bluetooth"), Act::Open(What::Quick(target)))
+            }
+            _ => (tr("Quick settings"), String::new(), "", Act::Open(What::Menu(Menu::Bar))),
+        };
+        let r = rect(start, 4., f.x - start, f.h - 8.);
+        let spot = ui.spot(r, label, 12., Act::Toggle(What::Quick(Quick::Main)));
+        spot.alt = alt;
+        spot.tip = Some(if hint.is_empty() { label.into() } else { format!("{detail} · {hint}") });
+        spot.detail = detail;
+    };
+    let power_gap = if battery.is_some() { 6. } else { 9. };
+    let audio_gap = if volume { 4. } else { power_gap };
+    if mic || camera {
+        part(Quick::Main, if network { 3.5 } else { audio_gap }, &mut |f| {
+            if mic {
+                f.icon(g::MIC, 13., c.warn);
+            }
+            if mic && camera {
+                f.gap(7.);
+            }
+            if camera {
+                f.icon(g::CAMERA, 13., c.good);
+            }
+        });
+    }
+    if network {
+        part(Quick::Connections, audio_gap, &mut |f| f.icon(net_glyph(st), 15., if st.net.online { c.text } else { c.dim }));
+    }
+    if volume {
+        part(Quick::Sound, power_gap, &mut |f| f.icon(volume_glyph(st), 15., if st.sound.muted { c.dim } else { c.text }));
+    }
+    if let Some(b) = battery {
+        part(Quick::Main, 9., &mut |f| {
+            if bar.shows(Part::Battery) {
+                f.icon(battery_glyph(b), 17., if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                if bar.shows(Part::Charge) {
+                    f.gap(3.);
+                }
+            }
+            if bar.shows(Part::Charge) {
+                f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
+            }
+        });
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let bar = st.bar_on(ctx.monitor);
     let show = |part| bar.shows(part);
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st, ctx),
+        Island::Pill => return pill(f, st, ctx, st.pill(ctx.monitor)),
         Island::Apps => return apps(f, st, ctx),
         Island::Mod(id) => {
             let Some(m) = st.mods.get(id) else { return };
@@ -328,6 +398,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     let s = ui.spot(r, label, 16., act);
                     s.alt = Act::Open(What::Menu(Menu::Bar));
                     s.detail = detail();
+                    s.tip = Some(if matches!(s.act, Act::Toggle(What::Home(_))) { tr("Today · Calendar, tasks and notifications").into() } else { format!("{label} · {}", s.detail) });
                 }
             };
             if let Some(w) = &st.weather {
@@ -341,34 +412,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                 });
             }
-            let quick = || format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), &quick, Act::Toggle(What::Quick(Quick::Main)), &mut |f, start| {
-                if show(Part::Microphone) && !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13., c.warn);
-                }
-                if show(Part::Camera) && !st.in_use.camera.is_empty() {
-                    f.between(start, 7.);
-                    f.icon(g::CAMERA, 13., c.good);
-                }
-                if show(Part::Network) {
-                    f.between(start, 7.);
-                    f.icon(net_glyph(st), 15., if st.net.online { c.text } else { c.dim });
-                }
-                if show(Part::Volume) {
-                    f.between(start, 8.);
-                    f.icon(volume_glyph(st), 15., if st.sound.muted { c.dim } else { c.text });
-                }
-                if let Some(b) = &st.battery {
-                    if show(Part::Battery) {
-                        f.between(start, 12.);
-                        f.icon(battery_glyph(b), 17., if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                    }
-                    if show(Part::Charge) {
-                        f.between(start, if show(Part::Battery) { 3. } else { 8. });
-                        f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
-                    }
-                }
-            });
+            quick_icons(f, st, bar);
             let language = show(Part::Language) && !st.input_language.is_empty();
             let home = || {
                 let mut now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
@@ -377,7 +421,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 now
             };
-            chunk(f, tr("Home"), &home, Act::Toggle(What::Home), &mut |f, start| {
+            chunk(f, tr("Today"), &home, Act::Toggle(What::Home(i)), &mut |f, start| {
                 if language {
                     f.add(32., |ui, r| ui.center(&st.input_language, r, 12., 580, c.text));
                 }
@@ -585,7 +629,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     if start {
         f.add(slot, |ui, r| {
             let a = r.center((slot - 6.).max(icon), (r.h - 8.).max(32.));
-            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
+            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark(st.cfg.look.start_icon), magnify: true });
             let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
             s.alt = Act::Open(What::Menu(Menu::Power));
             s.pic = Some(START.into());
@@ -704,11 +748,18 @@ pub fn mod_button(ui: &mut Ui, m: &crate::mods::Entry, r: Rect) {
     ui.spot(r, &spec.name, 16., Act::Mod(crate::mods::Action::Click(m.slot))).tip = Some(spec.name.clone());
 }
 
-fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+/// Preview the resting capsule, never a transient notification, login code or screenshot.
+pub(super) fn preview_pill(st: &State, sh: &Shared, ctx: Ctx, ui: Option<&mut Ui>) -> f32 {
+    let mode = if st.track.is_some() && st.bar_on(ctx.monitor).shows_track() { Pill::Media } else { Pill::Idle };
+    let mut f = Flow { ui, sh, c: st.pal, x: 0., h: crate::layout::resting_pill_height(st, ctx.monitor) };
+    pill(&mut f, st, ctx, mode);
+    f.x.ceil()
+}
+
+fn pill(f: &mut Flow, st: &State, ctx: Ctx, mode: Pill) {
     let bar = st.bar_on(ctx.monitor);
     let star = st.pill_star(ctx.monitor);
     let c = f.c;
-    let mode = st.pill(ctx.monitor);
     if matches!(mode, Pill::Idle | Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents) {
         f.gap(5.0);
         if star {
@@ -798,7 +849,9 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
                 }
                 f.add(26.0, |ui, r| {
                     let tint = music_color(st);
-                    ui.p.glow(r.center(54.0, r.h - 4.0), tint.alpha(0.18));
+                    if !st.flat() {
+                        ui.p.glow(r.center(54.0, r.h - 4.0), tint.alpha(0.18));
+                    }
                     ui.out.wave = Some((r.center(26.0, 20.0), tint));
                     if !bar.track_cover {
                         let label = tr("Mini player");

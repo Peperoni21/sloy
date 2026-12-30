@@ -7,11 +7,11 @@
 #![allow(non_upper_case_globals)]
 use crate::app::App;
 use crate::overlay::Slot;
-use crate::state::{Act, Field, What};
+use crate::state::{Act, Field, Slide, What};
 use crate::surface::Place;
 use crate::ui::Role;
 use crate::win::{self, Ev};
-use smooth_core::config::Island;
+use smooth_core::config::{BarSize, Config, Island};
 use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
@@ -34,6 +34,38 @@ pub enum Ask {
     Text(String),
 }
 
+/// The UI stores a fraction of the rail. Accessibility clients use the
+/// displayed quantity in both directions, including a display's height floor.
+#[derive(Clone, Copy)]
+struct Range {
+    min: f64,
+    max: f64,
+    unit: &'static str,
+}
+
+impl Range {
+    fn for_action(action: &Act, cfg: &Config) -> Self {
+        match action {
+            Act::Slide(Slide::Bar(size, key)) => {
+                let (min, max) = size.slider_range(cfg.bar.for_display(key.as_deref()));
+                let unit = if matches!(size, BarSize::Span | BarSize::Apps) { "%" } else { "px" };
+                Self { min: min.into(), max: max.into(), unit }
+            }
+            Act::Slide(Slide::Blur | Slide::Fringe | Slide::Stretch) => Self { min: 0., max: 200., unit: "%" },
+            Act::Slide(_) => Self { min: 0., max: 100., unit: "%" },
+            _ => Self { min: 0., max: 1., unit: "" },
+        }
+    }
+
+    fn value(self, fraction: f32) -> f64 {
+        (self.min + f64::from(fraction) * (self.max - self.min)).round()
+    }
+
+    fn fraction(self, value: f64) -> f32 {
+        ((value - self.min) / (self.max - self.min)).clamp(0., 1.) as f32
+    }
+}
+
 #[derive(Clone)]
 struct Node {
     id: usize,
@@ -44,6 +76,7 @@ struct Node {
     /// In pixels of the window.
     r: Rect,
     value: f32,
+    range: Range,
     text: Option<String>,
     secret: bool,
     hidden: bool,
@@ -113,12 +146,23 @@ pub fn publish(a: &App) {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
-            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
+            let node = Node {
+                id: group,
+                parent: 0,
+                name: crate::views::title(&a.st, &f.what),
+                role: None,
+                r: px(f.rect),
+                value: 0.0,
+                range: Range::for_action(&Act::None, &a.st.cfg),
+                text: None,
+                secret: false,
+                hidden: false,
+            };
             out.nodes.push(node.clone());
             for p in f.page.order() {
                 let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
                 let field = match spot.act {
-                    Act::Field(x) => Some(x),
+                    Act::Field(x) if spot.role == Role::Field => Some(x),
                     _ => None,
                 };
                 let id = encode(slot, p);
@@ -133,6 +177,7 @@ pub fn publish(a: &App) {
                     role: Some(spot.role),
                     r: px(r.offset(f.rect.x, f.rect.y)),
                     value: spot.value,
+                    range: Range::for_action(&spot.act, &a.st.cfg),
                     text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                     secret: field == Some(Field::WifiPassword),
                     hidden,
@@ -343,6 +388,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
             UIA_IsOffscreenPropertyId => VARIANT::from(n.hidden),
             UIA_IsPasswordPropertyId => VARIANT::from(n.secret),
+            UIA_HelpTextPropertyId if n.role == Some(Role::Slider) => VARIANT::from(format!("{} {}", n.range.value(n.value), n.range.unit).as_str()),
             UIA_AutomationIdPropertyId => VARIANT::from(format!("{:x}", n.id).as_str()),
             _ => VARIANT::default(),
         })
@@ -426,26 +472,29 @@ impl ISelectionItemProvider_Impl for Item_Impl {
 }
 impl IRangeValueProvider_Impl for Item_Impl {
     fn SetValue(&self, v: f64) -> Result<()> {
-        ask(self.win, self.id, Ask::Value((v / 100.0).clamp(0.0, 1.0) as f32));
+        if !v.is_finite() {
+            return Err(E_INVALIDARG.into());
+        }
+        ask(self.win, self.id, Ask::Value(self.get(|n| n.range.fraction(v))?));
         Ok(())
     }
     fn Value(&self) -> Result<f64> {
-        self.get(|n| (n.value as f64 * 100.0).round())
+        self.get(|n| n.range.value(n.value))
     }
     fn IsReadOnly(&self) -> Result<BOOL> {
         Ok(false.into())
     }
     fn Maximum(&self) -> Result<f64> {
-        Ok(100.0)
+        self.get(|n| n.range.max)
     }
     fn Minimum(&self) -> Result<f64> {
-        Ok(0.0)
+        self.get(|n| n.range.min)
     }
     fn LargeChange(&self) -> Result<f64> {
-        Ok(10.0)
+        self.get(|n| ((n.range.max - n.range.min) / 10.).round().max(1.))
     }
     fn SmallChange(&self) -> Result<f64> {
-        Ok(5.0)
+        self.get(|n| ((n.range.max - n.range.min) / 20.).round().max(1.))
     }
 }
 impl IValueProvider_Impl for Item_Impl {
@@ -464,6 +513,18 @@ impl IValueProvider_Impl for Item_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sliders_round_trip_in_displayed_units() {
+        let mut cfg = Config::default();
+        cfg.bar.edit(Some("other")).icon_size = 32.;
+        let blur = Range::for_action(&Act::Slide(Slide::Blur), &cfg);
+        assert_eq!((blur.value(0.5), blur.max, blur.unit), (100., 200., "%"));
+        let height = Range::for_action(&Act::Slide(Slide::Bar(BarSize::Height, Some("other".into()))), &cfg);
+        assert_eq!((height.min, height.max, height.unit), (38., 60., "px"));
+        for px in 38..=60 {
+            assert_eq!(height.value(height.fraction(px.into())), f64::from(px));
+        }
+    }
     #[test]
     fn numbers_lead_back_to_places() {
         let slots = [Slot::Menu, Slot::Sheet, Slot::Player, Slot::Pop, Slot::Pinned(0), Slot::Pinned(3)].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));

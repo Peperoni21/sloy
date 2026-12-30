@@ -184,6 +184,16 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
+            // Read the active endpoint and its sessions after a switch, including
+            // when the requested device has just been unplugged.
+            if let Cmd::Device(id) = &next {
+                if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
+                    let id = HSTRING::from(id);
+                    for role in [eConsole, eMultimedia, eCommunications] {
+                        let _ = p.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role).ok();
+                    }
+                }
+            }
             let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
             if open.as_ref().map_or("", |o| o.2.as_str()) != id {
@@ -231,17 +241,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     _ => {}
                 }
             }
-            match &next {
-                Cmd::Device(id) => {
-                    if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
-                        let id = HSTRING::from(id);
-                        for role in [eConsole, eMultimedia, eCommunications] {
-                            let _ = p.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role).ok();
-                        }
-                    }
-                }
-                Cmd::Watch(w) => watch = *w,
-                _ => {}
+            if let Cmd::Watch(w) = &next {
+                watch = *w;
             }
             let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
             if let Some((d, v, _)) = &open {
@@ -251,7 +252,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     now.sessions = sessions(d);
                 }
             }
-            if now != last || adjusted.is_some() {
+            if now != last || adjusted.is_some() || matches!(next, Cmd::Device(_)) {
                 last = now.clone();
                 now.adjusted = adjusted;
                 post(now);

@@ -16,6 +16,7 @@ macro_rules! choice {
 }
 
 choice!(Edge { Bottom, Top });
+choice!(HomeTab { Todo, Notes, Stash });
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
@@ -55,6 +56,39 @@ choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(FrameRate { Full, Half, Quarter, Fixed60 });
+choice!(StartIcon { Layers, Prism });
+// Missing in older profiles. Keep their uncapped refresh and hover timing.
+choice!(ResourceMode { Quality, Balanced, Performance, SuperPerformance });
+
+impl ResourceMode {
+    pub fn opaque(self) -> bool {
+        matches!(self, Self::Performance | Self::SuperPerformance)
+    }
+
+    pub fn glass_hz(self, requested: f64) -> f64 {
+        match self {
+            Self::Quality => requested,
+            Self::Balanced => requested.min(120.),
+            Self::Performance | Self::SuperPerformance => requested.min(60.),
+        }
+    }
+
+    pub fn counter_ms(self) -> u64 {
+        match self {
+            Self::Quality => 2000,
+            Self::Balanced => 3000,
+            Self::Performance | Self::SuperPerformance => 5000,
+        }
+    }
+
+    pub fn preload_ms(self) -> Option<u64> {
+        match self {
+            Self::Quality => Some(120),
+            Self::Balanced => Some(350),
+            Self::Performance | Self::SuperPerformance => None,
+        }
+    }
+}
 choice!(Clock { Auto, H24, H12 });
 choice!(DateStyle { Weekday, DayMonth, MonthDay });
 choice!(Units { Celsius, Fahrenheit });
@@ -144,6 +178,7 @@ pub struct Config {
 #[serde(default)]
 pub struct General {
     pub language: Lang,
+    pub resource_mode: ResourceMode,
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
@@ -171,6 +206,7 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
+    pub start_icon: StartIcon,
     /// Only Liquid may use the monitor as its background. Always opt in.
     pub refract_windows: bool,
     /// Depth of the lens from 0 (flat) to 1 (strong).
@@ -237,6 +273,22 @@ choice!(BarPart {
 
 choice!(QuickTile { Quiet, Focus, Snip, Theme, Picker, Night, Cast, Access });
 
+/// A configurable part of Quick settings. The same item can be edited in the
+/// panel, in its preview, or in the settings list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickItem {
+    Network,
+    Bluetooth,
+    Brightness,
+    Volume,
+    Tray,
+    Action(QuickTile),
+}
+
+impl QuickItem {
+    pub const CONTROLS: [Self; 5] = [Self::Network, Self::Bluetooth, Self::Brightness, Self::Volume, Self::Tray];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickLayout {
@@ -258,8 +310,51 @@ impl Default for QuickLayout {
 }
 
 impl QuickLayout {
+    pub const COLUMNS: usize = 4;
+
     pub fn tiles(&self) -> impl Iterator<Item = QuickTile> + '_ {
         self.order.iter().copied().filter(|t| !self.hidden.contains(t))
+    }
+
+    pub fn shows(&self, item: QuickItem) -> bool {
+        match item {
+            QuickItem::Network => self.network,
+            QuickItem::Bluetooth => self.bluetooth,
+            QuickItem::Brightness => self.brightness,
+            QuickItem::Volume => self.volume,
+            QuickItem::Tray => self.tray,
+            QuickItem::Action(tile) => !self.hidden.contains(&tile),
+        }
+    }
+
+    pub fn set_visible(&mut self, item: QuickItem, visible: bool) {
+        match item {
+            QuickItem::Network => self.network = visible,
+            QuickItem::Bluetooth => self.bluetooth = visible,
+            QuickItem::Brightness => self.brightness = visible,
+            QuickItem::Volume => self.volume = visible,
+            QuickItem::Tray => self.tray = visible,
+            QuickItem::Action(tile) => {
+                self.hidden.retain(|t| *t != tile);
+                if !visible {
+                    self.hidden.push(tile);
+                }
+            }
+        }
+    }
+
+    /// Move one visible step, leaving hidden actions in their saved slots.
+    pub fn move_action(&mut self, tile: QuickTile, down: bool) {
+        let visible = |t: &QuickTile| !self.hidden.contains(t);
+        let Some(i) = self.order.iter().position(|t| *t == tile && visible(t)) else { return };
+        let next = if down {
+            self.order[i + 1..].iter().position(visible).map(|offset| i + 1 + offset)
+        } else {
+            self.order[..i].iter().rposition(visible)
+        };
+        if let Some(j) = next {
+            self.order.swap(i, j);
+        }
     }
 }
 
@@ -518,6 +613,7 @@ impl Bar {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    pub start_tab: HomeTab,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -592,6 +688,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             language: Lang::Auto,
+            resource_mode: ResourceMode::default(),
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
@@ -622,6 +719,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Liquid,
+            start_icon: StartIcon::Layers,
             refract_windows: false,
             refraction: 0.65,
             liquid_preset: LiquidPreset::Layers,
@@ -691,7 +789,16 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { start_tab: HomeTab::Todo, media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+    }
+}
+impl Home {
+    pub fn first_tab(&self) -> Option<HomeTab> {
+        std::iter::once(self.start_tab).chain(HomeTab::ALL.iter().copied()).find(|t| match t {
+            HomeTab::Todo => self.todo,
+            HomeTab::Notes => self.notifications,
+            HomeTab::Stash => self.stash,
+        })
     }
 }
 impl Default for WeatherCfg {
@@ -830,6 +937,8 @@ impl Config {
     pub fn load_desktop(path: &Path) -> Config {
         let mut cfg = Self::load(path);
         if matches!(path.try_exists(), Ok(false)) {
+            cfg.general.resource_mode = ResourceMode::Balanced;
+            cfg.look.start_icon = StartIcon::Prism;
             cfg.general.startup_sound = false;
             cfg.bar.hidden_islands = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Ai];
         }
@@ -864,6 +973,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn today_prefers_tasks_and_respects_the_saved_visible_tab() {
+        let mut home = toml::from_str::<Home>("calendar = true").unwrap();
+        assert_eq!(home.first_tab(), Some(HomeTab::Todo));
+        home.start_tab = HomeTab::Stash;
+        home.stash = false;
+        assert_eq!(home.first_tab(), Some(HomeTab::Todo));
+        home.todo = false;
+        assert_eq!(home.first_tab(), Some(HomeTab::Notes));
+        home.notifications = false;
+        assert_eq!(home.first_tab(), None);
+        home.stash = true;
+        let loaded: Home = toml::from_str(&toml::to_string(&home).unwrap()).unwrap();
+        assert_eq!(loaded.first_tab(), Some(HomeTab::Stash));
+    }
+
     #[test]
     fn saved_workspaces_round_trip_with_other_settings() {
         use crate::spaces::{Space, Stand};
@@ -936,6 +1061,33 @@ mod tests {
         saved.bar.displays.remove(key);
         assert_eq!(saved.bar.for_display(Some(key)).icon_size, 22.);
         assert_eq!(saved.bar.for_display(Some(key)).quick, QuickLayout::default());
+    }
+
+    #[test]
+    fn quick_visibility_keeps_the_saved_slots_and_only_edits_the_selected_display() {
+        let mut cfg = Config::default();
+        let q = &mut cfg.bar.edit(Some("second")).quick;
+        for item in QuickItem::CONTROLS.into_iter().chain(QuickTile::ALL.iter().copied().map(QuickItem::Action)) {
+            assert!(q.shows(item));
+            q.set_visible(item, false);
+            q.set_visible(item, false);
+            assert!(!q.shows(item));
+        }
+        assert_eq!(q.hidden, QuickTile::ALL);
+        assert_eq!(q.tiles().count(), 0);
+        let mut cfg = Config::parse(&toml::to_string(&cfg).unwrap());
+        assert_eq!(cfg.bar.quick, QuickLayout::default());
+        let q = &mut cfg.bar.edit(Some("second")).quick;
+        assert!(QuickItem::CONTROLS.iter().all(|i| !q.shows(*i)));
+        for tile in [QuickTile::Quiet, QuickTile::Snip] {
+            q.set_visible(QuickItem::Action(tile), true);
+        }
+        q.move_action(QuickTile::Quiet, true);
+        q.move_action(QuickTile::Quiet, true);
+        q.move_action(QuickTile::Focus, false);
+        assert_eq!(q.tiles().collect::<Vec<_>>(), [QuickTile::Snip, QuickTile::Quiet]);
+        q.set_visible(QuickItem::Action(QuickTile::Focus), true);
+        assert_eq!(q.tiles().collect::<Vec<_>>(), [QuickTile::Snip, QuickTile::Focus, QuickTile::Quiet]);
     }
 
     #[test]
@@ -1152,6 +1304,22 @@ mod tests {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
     }
+    #[test]
+    fn resource_mode_is_saved_without_replacing_custom_settings() {
+        let fresh = Config::load_desktop(&std::env::temp_dir().join(format!("new-resource-profile-{}.toml", std::process::id())));
+        let saved = |cfg: &Config| toml::Value::try_from(cfg).unwrap();
+        assert_eq!(saved(&fresh)["general"]["resource_mode"].as_str(), Some("balanced"));
+        let old = Config::parse("[general]\nname='Lena'\n[look]\nframe_rate='half'");
+        assert_eq!(saved(&old)["general"]["resource_mode"].as_str(), Some("quality"));
+        for mode in ["performance", "balanced", "quality", "unknown"] {
+            let cfg = Config::parse(&format!("[general]\nname='Lena'\nresource_mode='{mode}'\n[look]\nframe_rate='half'"));
+            let back = Config::parse(&toml::to_string(&cfg).unwrap());
+            assert_eq!(back.look, old.look);
+            assert_eq!(back.general.name, "Lena");
+            assert_eq!(saved(&back)["general"]["resource_mode"].as_str(), Some(if mode == "unknown" { "quality" } else { mode }));
+        }
+    }
+
     #[test]
     fn first_launch_hides_stats_without_changing_existing_profiles() {
         let path = std::env::temp_dir().join(format!("layers-startup-{}-{}.toml", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

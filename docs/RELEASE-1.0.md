@@ -5,10 +5,10 @@ Layers 1.0 replaces the Windows 11 taskbar with a bar you can arrange on each di
 ## Install on Windows 11 x64
 
 1. Download **SLOY-1.0.0-Win11-x64.zip** under **Assets** and extract the entire archive.
-2. Run `sloy.exe` and follow the setup wizard. Keep `mods` beside the executable. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
+2. Run `layers.exe` and follow the setup wizard. Keep `mods` beside the executable. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
 3. Open **Settings → Mods** to enable the packages you want.
 
-To try Layers alongside the Windows taskbar and keep Windows shortcuts, run `.\sloy.exe --try` in PowerShell. Use `.\sloy.exe --restore` to bring back a hidden Windows taskbar.
+To try Layers alongside the Windows taskbar and keep Windows shortcuts, run `.\layers.exe --try` in PowerShell. Use `.\layers.exe --restore` to bring back a hidden Windows taskbar.
 
 ## Included mods
 

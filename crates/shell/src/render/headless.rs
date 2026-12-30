@@ -576,7 +576,7 @@ impl Desktop {
         if !self.scene.transparent {
             self.background(p);
         }
-        let mut lens = if matches!(st.cfg.look.glass, Glass::Liquid | Glass::Live) { Some(p.liquid_preview(p.area(), |p| self.background(p))?) } else { None };
+        let mut lens = if matches!(st.material(), Glass::Liquid | Glass::Live) { Some(p.liquid_preview(p.area(), |p| self.background(p))?) } else { None };
         if let (Some(lens), Some((x, y))) = (&mut lens, pointer) {
             lens.point_at(x, y);
         }
@@ -586,9 +586,9 @@ impl Desktop {
                 shadow(p, st, r, radius);
             }
             if let Some(lens) = &lens {
-                let strength = if st.cfg.look.glass == Glass::Liquid { st.cfg.look.refraction } else { 0. };
+                let strength = if st.material() == Glass::Liquid { st.cfg.look.refraction } else { 0. };
                 p.preview_lens(lens, r, radius, &st.pal, strength)?;
-            } else if st.cfg.look.glass == Glass::Solid {
+            } else if st.material() == Glass::Solid {
                 p.fill(r, radius, st.pal.solid);
             } else {
                 if self.scene.transparent {
@@ -609,7 +609,7 @@ impl Desktop {
             let island = matches!(pane.what, What::Island(_));
             let old = previous.and_then(|old| old.panes.iter().find(|other| other.what == pane.what || pane.owner.is_some() && other.owner == pane.owner));
             let from = old.map_or(pane.origin, |old| old.target);
-            let opening = !island && previous.is_some() && st.cfg.look.glass == Glass::Liquid && !self.motion.reduced && from.h < pane.target.h;
+            let opening = !island && previous.is_some() && st.material() == Glass::Liquid && !self.motion.reduced && from.h < pane.target.h;
             let timing = self.motion.unfold().for_distance(Shape { rect: from, radius: 0. }.travel_to(Shape { rect: pane.target, radius: 0. }, 1.), 400.);
             let progress = if opening && st.pal.optics.stretch == 0. {
                 timing.sample(Duration::from_secs_f32(elapsed)).0

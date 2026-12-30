@@ -304,7 +304,8 @@ mod tests {
             assert_eq!(row.iter().map(|p| p.0).collect::<Vec<_>>(), [Cpu, Status]);
             assert_eq!(row[0].1.x, MARGIN);
             assert_eq!(row[1].1.right(), ctx.w - MARGIN);
-            assert_eq!(crate::overlay::grows_from(&st, ctx.monitor, &crate::state::What::Home), None);
+            assert_eq!(crate::overlay::grows_from(&st, ctx.monitor, &crate::state::What::Home(Pill)), None);
+            assert_eq!(crate::overlay::grows_from(&st, ctx.monitor, &crate::state::What::Home(Status)), Some(Status));
         }
         st.cfg = Config::parse("[bar]\norder=['apps','status','pill']\nhidden_islands=['status','apps','pill']");
         assert!(islands(&st, &sh, &mut ctx, None).is_empty());

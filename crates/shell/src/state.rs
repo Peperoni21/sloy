@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, BarPart, BarSize, BarStyle, Config, Island};
+use smooth_core::config::{Agents, AppsOn, BarPart, BarSize, BarStyle, Config, Island, QuickItem};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
-    Home,
+    /// Keep the opening capsule through relayouts, focus changes and folding.
+    Home(Island),
     Player,
     Music,
     Start,
@@ -56,6 +57,7 @@ pub enum SetupStep {
     Intro,
     Appearance,
     Panel,
+    Resources,
     Music,
     SignIn,
     Windows,
@@ -67,7 +69,8 @@ impl SetupStep {
             Self::Splash => Self::Intro,
             Self::Intro => Self::Appearance,
             Self::Appearance => Self::Panel,
-            Self::Panel => Self::Music,
+            Self::Panel => Self::Resources,
+            Self::Resources => Self::Music,
             Self::Music => Self::Windows,
             Self::SignIn => Self::Music,
             Self::Windows => return Act::FinishSetup,
@@ -79,6 +82,7 @@ impl SetupStep {
 pub enum Quick {
     Main,
     Tray,
+    Connections,
     Wifi,
     Bluetooth,
     Sound,
@@ -88,6 +92,19 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     Material,
+    Clear(Tab, usize),
+    ResetDisplay(String, usize),
+    QuickItem(QuickItem),
+    RestoreQuick { item: QuickItem, key: Option<String>, inherited: bool },
+    Island(Island, Box<Menu>),
+    RestoreCapsule {
+        island: Island,
+        key: Option<String>,
+        package: Option<String>,
+        icons_only: bool,
+        inherited: bool,
+    },
+    Dock(usize, bool),
     App(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
@@ -104,6 +121,7 @@ pub enum Menu {
 pub enum Page {
     Overview,
     General,
+    Resources,
     Startup,
     Look,
     Effects,
@@ -127,13 +145,7 @@ pub enum Page {
     About,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Stash,
-    Todo,
-    Notes,
-}
+pub use smooth_core::config::HomeTab as Tab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalendarPage {
@@ -208,11 +220,18 @@ pub enum Act {
     None,
     Mod(crate::mods::Action),
     Music(crate::music::Command),
+    MeasureResources,
+    DesktopPin(usize, bool),
+    PinSettings,
+    CenterSettings,
     FinishSetup,
     SetupGlass,
     Open(What),
     Setting(Page, Rect),
+    BackToSearch,
     EditDisplay(Option<String>),
+    CustomizeBar(Page),
+    HideCapsule(Island),
     OpenSpace(usize),
     RemoveSpace(usize),
     Toggle(What),
@@ -240,6 +259,8 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    Agenda(bool),
+    KeepTask,
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -276,6 +297,7 @@ pub enum Act {
     Mixer,
     MoreQuick,
     CustomizeQuick,
+    HideQuick(QuickItem),
     SideBySide,
     Mute,
     MuteApp(String, bool),
@@ -424,6 +446,7 @@ pub struct State {
     /// Elapsed time in a rendered scene. The live shell uses the system clocks.
     pub frame_time: Option<Duration>,
     pub cfg: Config,
+    pub resources: crate::app::resources::Comparison,
     pub mods: crate::mods::Registry,
     pub web_errors: Vec<u16>,
     pub look: os::util::SystemLook,
@@ -431,6 +454,7 @@ pub struct State {
     pub preview_edge: smooth_motion::Animated,
     pub welcome_art: std::cell::OnceCell<Option<Rc<Bitmap>>>,
     pub preview_art: std::cell::OnceCell<Option<Rc<Bitmap>>>,
+    pub prism_art: std::cell::OnceCell<Option<Rc<Bitmap>>>,
     pub pal: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
@@ -463,6 +487,7 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    pub from_connections: bool,
     pub more_quick: bool,
     /// Only while the Appearance page is open. Never written to the profile.
     pub side_by_side: bool,
@@ -513,8 +538,10 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub calendar_page: Option<CalendarPage>,
+    pub agenda_open: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub setting: Option<(Page, Rect)>,
+    pub search_return: Option<(Page, String, Rect)>,
     pub editing_display: Option<String>,
     pub setup_glass: bool,
     pub field: Option<Field>,
@@ -535,10 +562,24 @@ pub struct State {
 }
 
 impl State {
+    pub fn flat(&self) -> bool {
+        self.cfg.general.resource_mode == smooth_core::config::ResourceMode::SuperPerformance
+    }
+
+    /// Keep the user's material and optical settings intact when changing profiles.
+    pub fn material(&self) -> smooth_core::config::Glass {
+        use smooth_core::config::Glass;
+        if self.cfg.general.resource_mode.opaque() || !self.look.transparency {
+            Glass::Solid
+        } else {
+            self.cfg.look.glass
+        }
+    }
+
     pub fn apply_optics(&mut self) {
         use smooth_core::config::{Glass, LiquidPreset, MotionStyle};
         let look = &self.cfg.look;
-        let liquid = self.look.transparency && look.glass == Glass::Liquid;
+        let liquid = self.material() == Glass::Liquid;
         let smooth = liquid && look.liquid_preset == LiquidPreset::Smooth;
         let stretch = if smooth && self.animations() && look.style == MotionStyle::Springy { look.stretch } else { 0. };
         self.pal.optics = if liquid {
@@ -586,10 +627,14 @@ impl State {
     }
 
     pub fn animations(&self) -> bool {
-        self.look.animations && self.cfg.look.animations
+        !self.flat() && self.look.animations && self.cfg.look.animations
     }
 
     pub fn glass_rate(&self, monitor: isize) -> f64 {
+        self.cfg.general.resource_mode.glass_hz(self.requested_glass_rate(monitor))
+    }
+
+    pub fn requested_glass_rate(&self, monitor: isize) -> f64 {
         use smooth_core::config::FrameRate;
         let hz = self.displays.iter().find(|d| d.monitor.id == monitor).map_or(60., |d| d.refresh_hz);
         match self.cfg.look.frame_rate {
@@ -610,7 +655,9 @@ impl State {
             preview_edge: smooth_motion::Animated::new(if cfg.bar.edge == smooth_core::config::Edge::Top { 0.0 } else { 1.0 }),
             welcome_art: Default::default(),
             preview_art: Default::default(),
+            prism_art: Default::default(),
             cfg,
+            resources: Default::default(),
             mods: Default::default(),
             web_errors: vec![],
             look,
@@ -639,6 +686,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            from_connections: false,
             more_quick: false,
             side_by_side: false,
             net: Default::default(),
@@ -680,8 +728,10 @@ impl State {
             day: Date::of(now),
             month: false,
             calendar_page: None,
+            agenda_open: false,
             drafts: Default::default(),
             setting: None,
+            search_return: None,
             editing_display: None,
             setup_glass: false,
             field: None,
@@ -784,6 +834,12 @@ impl State {
 
     pub fn edited_bar(&self) -> &BarStyle {
         self.cfg.bar.for_display(self.editing_display.as_deref())
+    }
+
+    /// Direct edits and the pencil use the same display, even if a pinned
+    /// Settings window is currently editing a different one.
+    pub fn edit_key(&self, monitor: isize) -> Option<String> {
+        self.displays.iter().find(|d| d.monitor.id == monitor && (self.displays.len() > 1 || self.cfg.bar.displays.contains_key(&d.key))).map(|d| d.key.clone())
     }
 
     /// The app buttons of one screen.
@@ -903,6 +959,20 @@ impl State {
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
+    }
+
+    pub fn clear_count(&self, tab: Tab) -> usize {
+        match tab {
+            Tab::Stash => self.stash.items.iter().filter(|i| !i.pinned).count(),
+            Tab::Todo => self.todos.iter().filter(|t| t.done).count(),
+            Tab::Notes => self.notes.len(),
+        }
+    }
+
+    pub fn event_dots(&self, day: Date) -> usize {
+        let (a, b) = (day.at(0), day.add(1).at(0));
+        let external = self.events.iter().filter(|e| e.start < b && e.end.max(e.start + 1) > a).take(3).count();
+        external + self.own.iter().filter(|e| (a..b).contains(&e.start)).take(3 - external).count()
     }
 }
 

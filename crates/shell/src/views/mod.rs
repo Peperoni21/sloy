@@ -8,6 +8,7 @@ pub mod menu;
 #[path = "../../../../mods/yandex-music/native/view.rs"]
 pub mod music;
 pub mod quick;
+mod resources;
 pub mod settings;
 pub mod start;
 pub mod switcher;
@@ -61,7 +62,7 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
-        What::Home => tr("Home").into(),
+        What::Home(_) => tr("Today").into(),
         What::Player => tr("Mini player").into(),
         What::Music => tr("Yandex Music").into(),
         What::Start => tr("Start").into(),
@@ -69,6 +70,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
+        What::Quick(Quick::Sound) => tr("Volume mixer").into(),
+        What::Quick(Quick::Connections) => tr("Internet and Bluetooth").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
@@ -104,7 +107,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(I::Mod(_)) => MODS | VIEW,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | POSITION | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS | SOUND,
+        What::Home(_) => MEDIA | POSITION | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS | SOUND,
         What::Player => MEDIA | POSITION | ICONS | MODS | VIEW | SOUND,
         What::Music => VIEW | MEDIA,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -165,7 +168,8 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Home(_) if st.agenda_open => ("home".into(), format!("agenda:{:?}", st.day)),
+        What::Home(_) => ("home".into(), format!("{:?}", st.tab)),
         What::Quick(Quick::Main) => ("quick".into(), format!("{}:{}", st.mixer, st.more_quick)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -181,7 +185,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
-        What::Home => home::size(st, ctx),
+        What::Home(_) => home::size(st, ctx),
         What::Player => (quick::W.min(ctx.w - 24.0), home::PLAYER_HEIGHT),
         What::Music => music::size(st, sh, ctx),
         What::Start => start::size(st, ctx),
@@ -225,7 +229,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
-        What::Home => home::draw(ui),
+        What::Home(_) => home::draw(ui),
         What::Player => home::player(ui),
         What::Music => music::draw(ui),
         What::Start => start::draw(ui),
@@ -254,7 +258,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
-        What::Home => home::body(ui),
+        What::Home(_) => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
@@ -286,12 +290,12 @@ mod tests {
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
-        let home = key(&st, 0, &What::Home);
+        let home = key(&st, 0, &What::Home(Island::Status));
         st.tab = Tab::Todo;
-        let todo = key(&st, 0, &What::Home);
+        let todo = key(&st, 0, &What::Home(Island::Status));
         assert_eq!(change(&home, &todo), Change::Content);
         st.month = true;
-        assert_eq!(change(&todo, &key(&st, 0, &What::Home)), Change::InPlace);
+        assert_eq!(change(&todo, &key(&st, 0, &What::Home(Island::Status))), Change::InPlace);
         assert_eq!(change(&key(&st, 0, &What::Settings(Page::General)), &key(&st, 0, &What::Settings(Page::Look))), Change::Content);
         let clips = key(&st, 0, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;

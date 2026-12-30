@@ -23,5 +23,8 @@ windows-core.workspace = true
 windows-numerics.workspace = true
 webview2-com = "0.39.1"
 
+[dev-dependencies]
+smooth-compose = { workspace = true, features = ["gpu-timing"] }
+
 [build-dependencies]
 winresource = "0.1"

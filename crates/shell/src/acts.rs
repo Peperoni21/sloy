@@ -28,6 +28,18 @@ impl App {
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
+            // A new notification or copy can arrive while the question is open.
+            if let Some(What::Menu(Menu::Clear(tab, n))) = self.shown.menu.as_ref().map(|p| &p.what) {
+                if !matches!(a, Act::None) && self.st.clear_count(*tab) != *n {
+                    let tab = *tab;
+                    self.close_menu();
+                    let count = self.st.clear_count(tab);
+                    if count > 0 {
+                        self.open_menu(What::Menu(Menu::Clear(tab, count)), at.monitor, at.x, at.y);
+                    }
+                    return;
+                }
+            }
             self.close_menu();
         }
         match a {
@@ -46,8 +58,10 @@ impl App {
                 if matches!(w, What::Settings(_)) {
                     self.st.drafts.remove(&Field::Settings);
                     self.st.setting = None;
+                    self.st.search_return = None;
                 }
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let anchor = self.st.cfg.bar.floating_panels && matches!(at.slot, Slot::Bar(_)) && matches!(w, What::Quick(Quick::Connections | Quick::Sound));
+                let from = (anchor || matches!(w, What::Windows(_))).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
             Act::EditDisplay(key) => {
@@ -56,9 +70,26 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Setting(page, area) => {
+                let query = self.st.draft(Field::Settings).to_owned();
+                let back = self.front().and_then(|(n, slot)| {
+                    let s = self.screens[n].surface(slot)?;
+                    let What::Settings(from) = s.what else { return None };
+                    let row = s.page.order().into_iter().filter_map(|p| s.page.spot(p)).find(|s| matches!(s.act, Act::Setting(target, r) if target == page && r == area))?;
+                    Some((from, query, row.r))
+                });
                 self.st.drafts.remove(&Field::Settings);
                 self.open(What::Settings(page), Some(at.monitor), None);
                 self.st.setting = Some((page, area));
+                self.st.search_return = back;
+            }
+            Act::BackToSearch => {
+                if let Some((page, query, row)) = self.st.search_return.take() {
+                    self.open(What::Settings(page), Some(at.monitor), None);
+                    self.st.drafts.insert(Field::Settings, TextBox::new(&query));
+                    self.st.setting = Some((page, row));
+                    self.set_field(Some(Field::Settings));
+                    self.dirty |= topic::VIEW;
+                }
             }
             Act::OpenSpace(i) => self.open_space(i),
             Act::RemoveSpace(i) => self.set(|c| {
@@ -187,6 +218,22 @@ impl App {
                 self.set_field(None);
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
+            }
+            Act::Agenda(open) => {
+                self.set_field(None);
+                self.show_focus(None);
+                self.st.calendar_page = None;
+                self.st.agenda_open = open;
+                self.dirty |= topic::VIEW;
+            }
+            Act::KeepTask => {
+                let text = self.st.draft(Field::Todo).trim().to_owned();
+                if !text.is_empty() {
+                    self.st.todos.push(Todo { text, day: self.st.today(), done: false });
+                    self.st.drafts.insert(Field::Todo, TextBox::default());
+                    self.todos_changed();
+                    self.dirty |= topic::EDIT;
+                }
             }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
@@ -337,12 +384,45 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer || self.st.side_by_side));
                 self.dirty |= topic::SOUND;
             }
-            Act::CustomizeQuick => {
-                let displays = &self.st.displays;
-                self.st.editing_display = displays.iter().find(|d| d.monitor.id == at.monitor && (displays.len() > 1 || self.st.cfg.bar.displays.contains_key(&d.key))).map(|d| d.key.clone());
+            Act::HideQuick(item) => {
+                let key = if matches!(at.slot, Slot::Sheet | Slot::Pinned(_)) { self.st.editing_display.clone() } else { self.st.edit_key(at.monitor) };
+                let inherited = key.as_ref().is_some_and(|k| !self.st.cfg.bar.displays.contains_key(k));
+                self.set(|cfg| cfg.bar.edit(key.as_deref()).quick.set_visible(item, false));
+                self.open_menu(What::Menu(Menu::RestoreQuick { item, key, inherited }), at.monitor, at.x, at.y);
+            }
+            Act::HideCapsule(island) => {
+                use smooth_core::config::Island;
+                let key = self.st.edit_key(at.monitor);
+                let inherited = key.as_ref().is_some_and(|k| !self.st.cfg.bar.displays.contains_key(k));
+                let icons_only = self.st.cfg.bar.for_display(key.as_deref()).icons_only;
+                let package = if let Island::Mod(n) = island {
+                    let Some(m) = self.st.mods.get(n) else { return };
+                    Some(m.id().to_owned())
+                } else {
+                    None
+                };
+                self.set(|cfg| {
+                    let bar = cfg.bar.edit(key.as_deref());
+                    if let Some(id) = &package {
+                        if !bar.hidden_mods.contains(id) {
+                            bar.hidden_mods.push(id.clone());
+                        }
+                    } else {
+                        if island == Island::Apps {
+                            bar.icons_only = false;
+                        }
+                        cfg.bar.set_island_for(key.as_deref(), island, false);
+                    }
+                });
+                self.open_menu(What::Menu(Menu::RestoreCapsule { island, key, package, icons_only, inherited }), at.monitor, at.x, at.y);
+            }
+            Act::CustomizeBar(_) | Act::CustomizeQuick => {
+                let page = if let Act::CustomizeBar(p) = a { p } else { Page::Quick };
+                self.st.editing_display = self.st.edit_key(at.monitor);
                 self.st.drafts.remove(&Field::Settings);
                 self.st.setting = None;
-                self.open(What::Settings(Page::Quick), Some(at.monitor), None);
+                self.st.search_return = None;
+                self.open(What::Settings(page), Some(at.monitor), None);
             }
             Act::MoreQuick => {
                 if self.st.mixer {
@@ -425,6 +505,37 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::MeasureResources => self.measure_resources(),
+            Act::DesktopPin(id, desktop) => self.desktop_pin(Slot::Pinned(id), desktop),
+            Act::PinSettings => {
+                if let Some(screen) = self.screen(at.monitor) {
+                    let ctx = screen.ctx;
+                    if let Some(r) = screen.surface(Slot::Sheet).filter(|s| matches!(s.what, What::Settings(_))).map(|s| s.rect) {
+                        self.shown.detach(&self.st, ctx, r);
+                        self.hide_side_panels();
+                        self.show_focus(None);
+                        self.hover = None;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
+            Act::CenterSettings => {
+                if let Some(pin) = self.shown.settings_pin() {
+                    let (slot, panel) = (pin.slot, pin.panel.clone());
+                    let query = self.st.drafts.remove(&Field::Settings);
+                    let setting = self.st.setting;
+                    let back = self.st.search_return.take();
+                    let display = self.st.editing_display.clone();
+                    self.close_pinned(slot);
+                    self.open(panel.what, Some(panel.monitor), None);
+                    self.st.setting = setting;
+                    self.st.editing_display = display;
+                    self.st.search_return = back;
+                    if let Some(query) = query {
+                        self.st.drafts.insert(Field::Settings, query);
+                    }
+                }
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

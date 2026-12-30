@@ -318,6 +318,31 @@ pub fn raise(h: isize) {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
+/// Non-activating siblings, immediately above Explorer's desktop icon host.
+/// The input window must follow the visible window into the lower band.
+pub fn lower_pair(show: isize, input: isize) {
+    unsafe {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let (show, input) = (hwnd(show), hwnd(input));
+        let _ = SetWindowPos(input, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(show, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        let mut current = GetTopWindow(None).ok();
+        while let Some(h) = current {
+            if FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
+                let mut name = [0u16; 64];
+                let len = GetClassNameW(h, &mut name);
+                if matches!(String::from_utf16_lossy(&name[..len as usize]).as_str(), "Progman" | "WorkerW") {
+                    if let Ok(above) = GetWindow(h, GW_HWNDPREV) {
+                        let _ = SetWindowPos(input, Some(above), 0, 0, 0, 0, flags);
+                        let _ = SetWindowPos(show, Some(input), 0, 0, 0, 0, flags);
+                    }
+                    break;
+                }
+            }
+            current = GetWindow(h, GW_HWNDNEXT).ok();
+        }
+    }
+}
 pub fn destroy(h: isize) {
     unsafe {
         let _ = DestroyWindow(hwnd(h));

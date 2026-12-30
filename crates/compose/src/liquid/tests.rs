@@ -3,6 +3,21 @@ use crate::{Backdrop, GlassStyle};
 use smooth_shapes::color::rgb;
 use windows::Win32::System::WinRT::*;
 
+#[test]
+fn resource_trim_releases_only_the_setup_preview_pipeline() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let weak = Rc::downgrade(&gfx.preview_gpu()?);
+    assert!(weak.upgrade().is_some(), "reuse the preview while settings are open");
+    gfx.trim();
+    assert!(weak.upgrade().is_none(), "closed settings retained the preview device resources");
+    let _again = gfx.preview_gpu()?;
+    Ok(())
+}
+
 // Keep the samples in logical pixels so the same scene exercises the shader at
 // several display densities. The surrounding 32 DIPs are also present in a live crop.
 struct Bench(Gpu);

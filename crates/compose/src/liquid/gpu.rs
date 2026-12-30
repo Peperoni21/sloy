@@ -263,7 +263,7 @@ impl Gpu {
             [shape.radius, scene.scale, bg.density, scene.palette.dark as u8 as f32],
             rgba(scene.palette.tint.0),
             rgba(scene.palette.tint.1),
-            [x, y, pointer.is_some() as u8 as f32, scene.strength],
+            [x, y, pointer.map_or(0., |xy| light_gain(r, scene.scale, xy)), scene.strength],
             [scene.margin(), scene.joins.count as f32, scene.joins.travel[0], scene.joins.travel[1]],
         ]);
         data[7..15].copy_from_slice(&scene.joins.data);
@@ -387,6 +387,47 @@ pub(crate) struct Scene<'a> {
     pub(super) joins: super::joins::Joins,
 }
 
+// The centred Apps group can leave hundreds of pixels of empty space.
+// Map that distance to the natural glint radius of each facing rim.
+pub(super) fn gap_anchor(r: Rect, scale: f32, (left, right): (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
+    let radius = (0.82 * r.h.min(r.w)).min(54. * scale);
+    if right - left <= radius || !(left..=right).contains(&x) {
+        return (x, y);
+    }
+    let u = (x - left) / (right - left);
+    if (r.right() - left).abs() <= scale {
+        (left + u * radius, y)
+    } else if (r.x - right).abs() <= scale {
+        (right - (1. - u) * radius, y)
+    } else {
+        (x, y)
+    }
+}
+
+// A normal gap is 8 DIPs. At its centre the two rims share the highlight.
+// The shader also applies its own distance falloff beyond the bevel.
+fn light_gain(r: Rect, scale: f32, (x, y): (f32, f32)) -> f32 {
+    let dx = (r.x - x).max(x - r.right()).max(0.);
+    let dy = (r.y - y).max(y - r.bottom()).max(0.);
+    let t = (dx.max(dy) / (5. * scale)).min(1.);
+    1. - 0.62 * t * t * (3. - 2. * t)
+}
+
+#[test]
+fn gap_light_is_continuous_and_scales_with_dpi() {
+    let a = smooth_shapes::rect(0., 0., 48., 40.);
+    let b = smooth_shapes::rect(56., 0., 48., 40.);
+    assert_eq!(gap_anchor(a, 1., (48., 56.), (52., 20.)), (52., 20.));
+    let middle = gap_anchor(a, 1., (48., 648.), (348., 20.));
+    assert!(middle.0 > 48. && middle.0 < 70. && near_rim(a, 1., middle));
+    let brightness = |x| light_gain(a, 1., (x, 20.)).max(light_gain(b, 1., (x, 20.)));
+    assert_eq!(brightness(48.), 1.);
+    assert_eq!(brightness(56.), 1.);
+    assert!((0.3..0.8).contains(&brightness(52.)));
+    assert!(brightness(50.) > brightness(52.) && brightness(54.) > brightness(52.));
+    assert_eq!(brightness(52.), light_gain(smooth_shapes::rect(0., 0., 96., 80.), 2., (104., 40.)));
+}
+
 // Keep in sync with the reach of glint() and the bevel in liquid.hlsl.
 pub(super) fn near_rim(r: Rect, scale: f32, (x, y): (f32, f32)) -> bool {
     let reach = 94.0 * scale;
@@ -460,6 +501,7 @@ impl Pane {
             let end = self.surface.EndDraw();
             draw?;
             end?;
+            crate::submitted();
         }
         self.last = Some(key);
         Ok(())

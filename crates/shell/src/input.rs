@@ -60,7 +60,7 @@ const NOTCH: f32 = 92.0;
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
-        self.screens.iter().position(|s| s.input == win)
+        self.screens.iter().position(|s| s.owns_input(win))
     }
 
     pub fn input(&mut self, e: Ev) {
@@ -70,6 +70,9 @@ impl App {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
                     if let Some(n) = self.index(h) {
+                        if self.screens[n].input == h {
+                            self.screens[n].left_input();
+                        }
                         self.point(n, None);
                     }
                 }
@@ -382,6 +385,21 @@ impl App {
             return;
         }
         let Some((slot, place)) = hit else { return };
+        if button == Button::Left && self.shown.settings_pin().is_some_and(|p| p.slot == slot) {
+            if self.panel().is_some() {
+                self.close(false);
+            }
+            self.st.monitor = self.screens[n].m.id;
+            if !self.run.hands_off && wins::foreground() != h {
+                win::focus(h);
+            }
+        }
+        if let (Slot::Pinned(id), Button::Right) = (slot, button) {
+            if let Some(pin) = self.shown.pinned.iter().find(|p| p.slot == slot) {
+                self.open_menu(What::Menu(Menu::Dock(id, pin.desktop)), self.screens[n].m.id, x, y);
+            }
+            return;
+        }
         // The entire pane is a middle-click target, including blank glass.
         if button == Button::Middle && matches!(self.grab, Grab::None) {
             if let Slot::Pinned(_) = slot {
@@ -395,12 +413,15 @@ impl App {
             }
             let screen = &self.screens[n];
             if let Some(s) = screen.surface(slot).filter(|s| self.panel() == Some(&s.what)) {
-                if self.shown.detach(&self.st, screen.ctx, s.rect).is_some() {
+                if let Some(slot) = self.shown.detach(&self.st, screen.ctx, s.rect) {
+                    self.grab = Grab::Pinned { win: h, slot, offset: (x - s.rect.x, y - s.rect.y) };
+                    win::capture(Some(h));
                     if let What::Widget(Island::Mod(n)) = s.what {
                         if let Some(target) = self.st.mods.target.take() {
                             self.st.mods.pinned_targets.insert(n, (self.before(), target));
                         }
                     }
+                    self.hide_side_panels();
                     self.soft = false;
                     self.hover = None;
                     self.cancel(Tick::Unhover);
@@ -412,7 +433,9 @@ impl App {
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                if let Slot::Bar(i) = slot {
+                    self.open_menu(What::Menu(Menu::Island(i, Box::new(Menu::Bar))), self.screens[n].m.id, x, y);
+                }
             } else {
                 self.set_field(self.home_field());
             }
@@ -513,6 +536,10 @@ impl App {
                             }
                             _ => spot.alt,
                         };
+                        let act = match (slot, act) {
+                            (Slot::Bar(i), Act::Open(What::Menu(base))) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Island(i, Box::new(base)))),
+                            (_, act) => act,
+                        };
                         self.act(act, at);
                     }
                     Button::Middle => match spot.act {
@@ -539,7 +566,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
-            Grab::Pinned { win, .. } if win == h => {
+            Grab::Pinned { win, slot, .. } if win == h => {
+                if win::held(VK_SHIFT) {
+                    self.desktop_pin(slot, true);
+                }
                 self.dirty |= topic::VIEW;
             }
             _ => {}
@@ -675,6 +705,14 @@ impl App {
         move_item(&mut d.order, indices[from], indices[to]);
     }
 
+    pub fn desktop_pin(&mut self, slot: Slot, desktop: bool) {
+        if let Some(pin) = self.shown.pinned.iter_mut().find(|p| p.slot == slot) {
+            pin.desktop = desktop;
+            self.hover = None;
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     fn drag_pinned(&mut self, n: usize, slot: Slot, x: f32, y: f32, offset: (f32, f32)) {
         let screen = &self.screens[n];
         let margin = crate::layout::MARGIN;
@@ -753,7 +791,7 @@ impl App {
 
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
-        match self.panel()? {
+        match self.panel().or_else(|| self.shown.settings_pin().map(|p| &p.panel.what))? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Settings(_) => Some(Field::Settings),
@@ -841,6 +879,7 @@ impl App {
             Field::Clips => self.first_clip(),
             Field::Settings => {
                 self.st.setting = None;
+                self.st.search_return = None;
                 self.hide_side_panels();
                 self.dirty |= topic::VIEW;
             }
@@ -859,12 +898,18 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
-            VK_F if ctrl && !menu && matches!(self.panel(), Some(What::Settings(_))) => {
+            VK_F if ctrl && !menu && self.home_field() == Some(Field::Settings) => {
                 self.show_focus(None);
                 self.set_field(Some(Field::Settings));
                 return;
             }
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.st.from_connections && self.st.wifi_ask.is_none() && matches!(self.panel(), Some(What::Quick(Quick::Wifi | Quick::Bluetooth))) => {
+                return self.open(What::Quick(Quick::Connections), None, None);
+            }
+            VK_ESCAPE if self.home_field() == Some(Field::Settings) && self.st.search_return.is_some() => return self.act(Act::BackToSearch, self.keyboard()),
+            VK_ESCAPE if matches!(self.panel(), Some(What::Home(_))) && self.st.calendar_page.is_some() => return self.act(Act::PickDate(None, 0), self.keyboard()),
+            VK_ESCAPE if matches!(self.panel(), Some(What::Home(_))) && self.st.agenda_open => return self.act(Act::Agenda(false), self.keyboard()),
             VK_ESCAPE if self.panel() == Some(&What::Welcome(SetupStep::SignIn)) => {
                 return self.open(What::Welcome(SetupStep::Music), None, None);
             }
@@ -887,6 +932,9 @@ impl App {
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_RETURN | VK_SPACE if menu && self.focus.is_none() => return self.step(1),
+            VK_RETURN | VK_SPACE if menu => return self.press_focus(false),
+            _ if menu => return,
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
                 if n > 0 {
@@ -897,7 +945,8 @@ impl App {
             }
             VK_RETURN if self.focus.is_none() => {
                 if self.st.field == Some(Field::Settings) && !self.st.draft(Field::Settings).trim().is_empty() {
-                    let hit = self.screen(self.st.monitor).and_then(|s| s.surface(Slot::Sheet)).and_then(|s| {
+                    let (id, slot) = self.shown.settings_pin().map_or((self.st.monitor, Slot::Sheet), |p| (p.panel.monitor, p.slot));
+                    let hit = self.screen(id).and_then(|s| s.surface(slot)).and_then(|s| {
                         s.page.order().into_iter().find_map(|p| {
                             let act = &s.page.spot(p)?.act;
                             matches!(act, Act::Setting(_, _)).then(|| act.clone())
@@ -950,7 +999,7 @@ impl App {
     pub fn front(&self) -> Option<(usize, Slot)> {
         let Some(p) = self.shown.menu.as_ref().or(self.shown.panel.as_ref()) else {
             let selected = self.focus.map(|f| f.1).or_else(|| self.hover.map(|h| h.1));
-            let pin = self.shown.pinned.iter().find(|p| Some(p.slot) == selected).or_else(|| self.shown.pinned.last())?;
+            let pin = self.shown.pinned.iter().find(|p| Some(p.slot) == selected).or_else(|| self.shown.settings_pin()).or_else(|| self.shown.pinned.last())?;
             return Some((self.screens.iter().position(|s| s.m.id == pin.panel.monitor)?, pin.slot));
         };
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
@@ -978,15 +1027,14 @@ impl App {
         if all.is_empty() {
             return;
         }
-        let now = self.focus.and_then(|(_, s, p)| all.iter().position(|place| *place == (s, p)));
+        let now = self
+            .focus
+            .and_then(|(_, s, p)| all.iter().position(|place| *place == (s, p)))
+            .or_else(|| self.st.field.and_then(|f| all.iter().position(|&(s, p)| matches!(screen.spot(s, p).map(|(s, _)| &s.act), Some(Act::Field(g)) if *g == f))));
         let next = match now {
             Some(i) => (i as isize + by).rem_euclid(all.len() as isize) as usize,
             None if by < 0 => all.len() - 1,
-            // From a field to what comes after it.
-            None => {
-                let field = self.st.field.and_then(|f| all.iter().position(|&(s, p)| matches!(screen.spot(s, p).map(|(s, _)| &s.act), Some(Act::Field(g)) if *g == f)));
-                field.map_or(0, |i| (i + 1) % all.len())
-            }
+            None => 0,
         };
         self.focus_on(n, all[next].0, all[next].1);
     }
@@ -1287,9 +1335,11 @@ impl App {
                 let (x, y) = self.screens[n].point(x, y);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                    self.st.agenda_open = false;
+                    self.st.calendar_page = None;
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
-                        self.open_soft(What::Home, m, r);
+                        self.open_soft(What::Home(Island::Pill), m, r);
                     }
                 }
                 self.cancel(Tick::Unhover);

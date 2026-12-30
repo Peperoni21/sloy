@@ -9,6 +9,31 @@ fn layer(square: Rect, offset: f32) -> [(f32, f32); 8] {
     [(0.08, 0.44), (0.49, 0.25), (0.55, 0.25), (0.92, 0.41), (0.92, 0.46), (0.51, 0.65), (0.45, 0.65), (0.08, 0.49)].map(|(x, y)| (square.x + x * square.w, square.y + (y + offset + 0.05) * square.h))
 }
 
+pub fn start(p: &Painter, r: Rect, st: &crate::state::State, kind: smooth_core::config::StartIcon) {
+    if kind == smooth_core::config::StartIcon::Prism {
+        // The uploaded bitmap must leave with the UI, before thread-local teardown on Windows.
+        let art = st.prism_art.get_or_init(|| {
+            let px = smooth_platform::image::decode(include_bytes!("../res/start-prism.png"), 128).ok()?;
+            Some(smooth_compose::Bitmap::new(px.w, px.h, px.bgra))
+        });
+        if let Some(b) = art {
+            p.image_fit(b, r, 1.);
+            return;
+        }
+    }
+    mark(p, r.center(r.w * 0.9, r.h * 0.9), &st.pal);
+}
+
+pub fn sparkle(p: &Painter, r: Rect, index: usize) {
+    let radius = r.w * if index == 1 { 0.17 } else { 0.115 };
+    let star: [_; 8] = std::array::from_fn(|i| {
+        let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+        let size = if i % 2 == 0 { radius } else { radius * 0.32 };
+        (r.cx() + size * angle.cos(), r.cy() + size * angle.sin())
+    });
+    p.polygon(&star, if index == 1 { Color::WHITE } else { rgb(0x71edff) });
+}
+
 pub fn mark(p: &Painter, r: Rect, palette: &Palette) {
     for index in 0..3 {
         mark_layer(p, r, palette, index);

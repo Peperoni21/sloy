@@ -71,7 +71,6 @@ impl Pipe {
         self.pending.push(Instant::now());
         Ok(())
     }
-    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.child.as_ref().unwrap().id()
     }

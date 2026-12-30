@@ -44,7 +44,7 @@ pub fn draw(ui: &mut Ui) {
     head.cut_left(8.0);
     let collapse = if st.bar_on(ui.ctx.monitor).edge == Edge::Top { '\u{E70E}' } else { g::DOWN };
     ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), collapse, tr("Collapse"), Act::Close);
-    ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), g::HOME, tr("Home"), Act::Open(What::Home));
+    ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), g::HOME, tr("Home"), Act::Open(What::Home(Island::Pill)));
     if head.w > 220.0 {
         head.cut_right(10.0);
         let mut nav = head.cut_right(106.0).center(106.0, 32.0);

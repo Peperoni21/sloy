@@ -6,13 +6,34 @@
 
 Layers is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](LIQUID-GLASS.md), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
 
-> Download the [Windows 11 x64 release](https://github.com/Peperoni21/sloy/releases/latest) and extract the entire archive. Run `layers.exe --try` to keep the Windows taskbar and shortcuts active while you explore Layers.
+> Download the [Windows 11 x64 release](https://github.com/liqbyte/Layers/releases/latest) and extract the entire archive. Run `layers.exe --try` to keep the Windows taskbar and shortcuts active while you explore Layers.
 
 ## Find a setting
 
 Open **Settings → Overview** to see current values and jump to bar size, appearance, quick settings, displays, startup or shortcuts. Press **Ctrl + F** to search across sections. Each result shows its location. Press **Enter** to open the first match.
 
-**Overview → Run setup** starts the five-step wizard. Choose a language and theme, preview a compact, standard or spacious bar for each display, optionally sign in to Yandex Music and choose Windows integration. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Islands**. Upgrading preserves existing choices.
+**Overview → Run setup** starts the six-step wizard. Choose a language and theme, preview a bar size for each display, select a resource mode, optionally sign in to Yandex Music and choose Windows integration. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Capsules**. Upgrading preserves existing choices.
+
+## Choose a resource mode
+
+Use step 4 of setup or **Settings → Graphics and performance**. New profiles start in **Balanced**. An existing profile without a saved choice keeps **Quality**.
+
+| Mode | Rendering | Bar counters | WebView2 preload |
+|---|---|---|---|
+| Quality | Selected material, full configured Liquid Glass rate | Every 2 s | After 120 ms |
+| Balanced | Liquid Glass up to 120 Hz by default | Every 3 s | After 350 ms |
+| Performance | Solid surface with depth, rim and animations | Every 5 s | On click |
+| Super performance | Flat opaque surface without shadows, lenses or motion | Every 5 s | On click |
+
+Lower display and manual rates still apply. The two lighter modes temporarily override your selected material. Changing back restores your optics. Windows transparency and reduced-motion preferences take priority. A mod must allow preloading. Opening a web panel on the first click may take longer. Detailed system widgets refresh once a second in every mode.
+
+Choose a mode, allow one second for it to settle and move the pointer across the bar for three seconds. Compare the same gesture with the same windows open. The cards show average GPU and CPU utilization, dedicated VRAM, private memory, content redraws per second and the 95th percentile of CPU time to prepare a redraw. Static content can read 0 FPS while Windows continues to composite the scene. The sample includes Layers, mod workers and their WebView2 processes. Missing GPU counters appear as a dash. If processes enter or leave during measurement, retry after they settle. Leaving the page clears the measurements.
+
+## Customize the bar
+
+Right-click a capsule and choose **Hide entire capsule**. Use **Show again** to undo this immediately, or **Settings → Bar → Capsules** to restore it later. The mod stays installed. Choose **Settings → Start and search → Start icon** to switch between Layers and Prism.
+
+Drag Settings or a detachable widget with the middle mouse button. In Settings, the pin button keeps the window open in place. Press it again to return to the centre. Use **Ctrl+F** to search and **Esc** to return from a result to the query. Hold **Shift** when releasing to place it just above the desktop, behind regular windows. Right-click its header to switch between **Pin to desktop** and **Keep above windows**. This changes the layer for that widget only, until it closes. Short gaps between capsules keep a dimmer Liquid Glass highlight while letting clicks through.
 
 ## Start with a mod
 
@@ -36,22 +57,22 @@ sides.
 **Settings → Bar** applies changes immediately.
 
 - **Bar width** sets the span of the row from 50% to 100% of the available screen width. **App group width** changes button spacing from 80% to 160% of the standard spacing. The icons keep their size. Adjust **Bar height** from 34 to 60 logical pixels. Large icons raise the minimum to leave room for window indicators.
-- **Shared** applies to displays without custom settings. Choose **Display 2** to customize its bar, placement, islands, details and quick settings. The first edit copies the shared settings for this display. **Use shared settings** clears the display's custom bar and quick settings. Pinned apps, tray pins and widget order stay shared.
-- **Settings → Quick settings** lets you change the panel width from 368 to 560 logical pixels and hide individual connection tiles, sliders or background apps. Open **Quick actions** and use the arrows to reorder actions. The first four enabled actions appear immediately. Use the ellipsis for the rest. The pencil in the panel opens the editor for that display.
+- **Shared** applies to displays without custom settings. Choose **Display 2** to customize its bar, placement, islands, details and quick settings. The first edit copies the shared settings for this display. **Use shared settings** asks for confirmation before clearing the display's custom bar and quick settings. Pinned apps, tray pins and widget order stay shared.
+- **Settings → Quick settings** lets you change the panel width from 368 to 560 logical pixels and hide individual connection tiles, sliders or background apps. Open **Quick actions** and use the arrows to reorder actions. The first four enabled actions appear immediately. Use the ellipsis for the rest. Right-click a control to remove it and choose **Show again** to undo the change. The pencil opens the editor for that display. Click an item in the preview to hide it.
 
-- **Dimensions → Icons only** keeps app icons and hides the background, Start, dividers, indicators, labels, previews and other widgets. Switch it off to restore your saved layout. For a transparent bar with widgets, switch off **Bar background** instead. Open panels keep their own background.
-- **Islands** lets you hide a group or choose its background. Drag a visible group on the bar to move it. Hiding a group preserves its position. You can hide a mod button here and keep the mod enabled.
-- **Details** lets you choose individual parts of enabled groups. For example, keep the time and turn off the date, keyboard layout, weather and other status icons. Use **Settings → Home panel → Notifications** for codes, screenshots and notifications.
+- **Size and position → Icons only** keeps app icons and hides the background, Start, dividers, indicators, labels, previews and other widgets. Switch it off to restore your saved layout. For a transparent bar with widgets, switch off **Bar background** instead. Open panels keep their own background.
+- **Capsules** lets you hide a group or choose its background. Drag a visible group on the bar to move it. Hiding a group preserves its position. You can hide a mod button here and keep the mod enabled.
+- **Capsule controls** lets you choose individual parts of enabled groups. For example, keep the time and turn off the date, keyboard layout, weather and other status icons. Use **Settings → Today → Notifications** for codes, screenshots and notifications.
 
 If you hide the entire bar, run `layers.exe` again while Layers is running to open Settings.
 
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Layers shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
+player offers to Windows when it can match the app to a single media session. Turn off *Settings → Today → Contents → Music*
 to hide these controls.
 
-In **Settings → Bar → Details → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
+In **Settings → Bar → Capsule controls → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
 Turn off **Current track** to hide all three track details together. Click the cover to open the mini player, or click the
-equalizer when the cover is hidden. Click the track title to open the home panel.
+equalizer when the cover is hidden. Click the track title to open Today.
 In *Settings → Appearance*, choose a theme, material and accent. Select *Side by side* to use the player and
 Quick Settings while adjusting the glass. Select it again to hide both. This option appears when the display
 has room for 1232 × 690 logical pixels at the current scale.
@@ -64,11 +85,11 @@ light up from the point of the click, islands rise to meet the pointer. There is
 three speeds.
 
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+notification, a volume change, a microphone or camera in use, a login code to copy. Click the clock or the greeting to open **Today**. The player, focus timer, calendar, tasks, notifications and stash can share this panel.
 
-- player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
-- to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+**Settings → Today → Contents → Open on tab** selects the first visible tab. The default is **To do**. Hiding the stash tab leaves clipboard history unchanged. Use the ellipsis to review how many items will be cleared. Clearing notifications also clears them in Windows.
+
+Select **All events** to see a full day. A task with a recognised time shows a calendar hint before you submit it. Choose **Keep as task** to preserve the text in your to-do list.
 
 Scroll over an app icon to adjust that app's volume. The mini player has a volume slider and mute button. It uses the current player's audio session when Windows provides one. Otherwise, it controls system volume.
 
@@ -100,6 +121,10 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
+Right-click the **speaker** on the bar for the volume mixer. Select headphones or speakers under **Play through**. The first slider adjusts the overall level. Each app has its own slider and a clickable icon to mute or unmute it.
+
+Right-click the **network icon** for **Internet and Bluetooth**. Select a row to choose a network or paired device. The switch on its right turns the radio on or off. The buttons below open Windows settings for networking and Bluetooth. A left click on either status icon still opens Quick settings.
+
 Open **Bluetooth** and select **Connect** next to a paired device. Layers checks the connection status every half second
 while the list is open. Use **Devices** to open Windows Settings for pairing.
 
@@ -128,7 +153,7 @@ Under *Settings → Bar → Displays*, choose the monitors that show the bar. Wi
 whether each shows all open apps or only those with a window on that screen.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Islands → Tray icons*. Pinned icons appear together while their apps are running.
+You can also use *Settings → Bar → Capsules → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
 ## Restoring the Windows taskbar

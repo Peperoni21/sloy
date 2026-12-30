@@ -48,7 +48,7 @@ pub fn draw(ui: &mut Ui) {
         ui.p.icon(g::DELETE, b, 16.0, c.dim);
         let clear = tr("Clear unpinned items");
         // Without words on it, it says them when pointed at.
-        ui.spot(b, clear, 14.0, Act::StashClear).tip = Some(clear.to_string());
+        ui.spot(b, clear, 14.0, Act::Open(What::Menu(Menu::Clear(Tab::Stash, st.clear_count(Tab::Stash))))).tip = Some(clear.to_string());
     }
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);

@@ -109,6 +109,7 @@ impl Gfx {
     }
     /// Give back memory kept for speed; called when nothing is open.
     pub fn trim(&self) {
+        self.preview_gpu.take();
         unsafe {
             self.device.borrow().ClearResources(0);
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
@@ -194,6 +195,7 @@ impl Layer {
             dc.Clear(None);
             draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
             interop.EndDraw()?;
+            crate::submitted();
             self.painted.set(self.gfx.generation());
             Ok(())
         }

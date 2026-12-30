@@ -233,6 +233,10 @@ pub struct Registry {
     loaded: bool,
 }
 impl Registry {
+    pub fn worker_pids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.iter().flat_map(|m| m.js.iter().chain(&m.helper)).map(Pipe::pid)
+    }
+
     pub fn get(&self, slot: u16) -> Option<&Entry> {
         self.items.get(slot as usize)
     }

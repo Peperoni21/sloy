@@ -13,3 +13,17 @@ pub use gfx::{Gfx, Layer};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};
 pub use painter::{Align, Bitmap, Painter, TextStyle};
 pub use thumbs::Thumbs;
+
+thread_local! {
+    static SUBMISSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count completed surface writes on the UI thread. The shell coalesces all
+/// writes in one update into one frame. Cached surfaces and timer wakes don't count.
+pub fn submissions() -> u64 {
+    SUBMISSIONS.get()
+}
+
+fn submitted() {
+    SUBMISSIONS.set(submissions().wrapping_add(1));
+}

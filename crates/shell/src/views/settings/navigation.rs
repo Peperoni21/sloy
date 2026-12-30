@@ -10,14 +10,15 @@ struct Section {
 use Page::*;
 const SECTIONS: &[Section] = &[
     Section { icon: g::HOME, label: "Overview", tabs: &[(Overview, "Overview")] },
-    Section { icon: g::APPS, label: "Bar", tabs: &[(Bar, "Dimensions"), (BarIslands, "Islands"), (BarDetails, "Details"), (BarBehavior, "Behaviour"), (Displays, "Displays")] },
+    Section { icon: g::APPS, label: "Bar", tabs: &[(Bar, "Size and position"), (BarIslands, "Capsules"), (BarDetails, "Capsule controls"), (BarBehavior, "Behaviour"), (Displays, "Displays")] },
     Section { icon: '\u{E9E9}', label: "Quick settings", tabs: &[(Quick, "Menu layout"), (QuickActions, "Quick actions")] },
     Section { icon: g::BRUSH, label: "Appearance", tabs: &[(Look, "Style"), (Effects, "Glass"), (Motion, "Motion")] },
-    Section { icon: g::BELL, label: "Home panel", tabs: &[(Home, "Contents"), (Alerts, "Notifications")] },
+    Section { icon: g::CALENDAR, label: "Today", tabs: &[(Home, "Contents"), (Alerts, "Notifications")] },
     Section { icon: g::SEARCH, label: "Start and search", tabs: &[(Search, "Start and search")] },
     Section { icon: g::KEYBOARD, label: "Controls", tabs: &[(Keys, "Shortcuts"), (Spaces, "Workspaces")] },
     Section { icon: g::GLOBE, label: "Online services", tabs: &[(Feeds, "Weather and accounts"), (Ai, "AI limits")] },
     Section { icon: '\u{EA86}', label: "Mods", tabs: &[(Mods, "Mods")] },
+    Section { icon: g::SPEED, label: "Graphics and performance", tabs: &[(Resources, "Graphics and performance")] },
     Section { icon: g::SETTINGS, label: "General", tabs: &[(General, "Language and time"), (Startup, "Startup and Windows"), (Privacy, "Privacy")] },
     Section { icon: g::INFO, label: "About", tabs: &[(About, "About")] },
 ];
@@ -91,7 +92,7 @@ fn sidebar(ui: &mut Ui, mut a: Rect, p: Page, searching: bool) -> Rect {
         let heading = match target {
             Bar => Some(tr("Desktop")),
             Search => Some(tr("Tools")),
-            General => Some(tr("System")),
+            Resources => Some(tr("System")),
             _ => None,
         };
         if let Some(title) = heading {
@@ -168,7 +169,11 @@ fn tabs(ui: &mut Ui, r: Rect, p: Page, section: &Section) {
         if active {
             ui.p.fill(rect(cell.x + 8., cell.bottom() - 3., cell.w - 16., 3.), 1.5, c.accent);
         }
-        ui.spot(cell, tr(label), 9., Act::Open(What::Settings(tab))).role = Role::Radio(active);
+        let spot = ui.spot(cell, tr(label), 9., Act::Open(What::Settings(tab)));
+        spot.role = Role::Radio(active);
+        if ratio < 0.9 {
+            spot.tip = Some(tr(label).into());
+        }
     }
 }
 
@@ -177,9 +182,16 @@ pub(super) fn header(ui: &mut Ui, p: Page) -> Rect {
     let mut a = sidebar(ui, ui.p.area(), p, searching);
     let mut head = a.cut_top(if a.h < 400. { 39. } else { 48. });
     ui.icon_button(head.cut_right(34.).center(32., 32.), g::CLOSE, tr("Close"), Act::Close);
+    let (glyph, name, act) =
+        if ui.pinned { (g::UNPIN, tr("Unpin and center settings"), Act::CenterSettings) } else { (g::PIN, tr("Pin settings · Drag with the middle mouse button"), Act::PinSettings) };
+    ui.icon_button(head.cut_right(34.).center(32., 32.), glyph, name, act).tip = Some(name.into());
     head.cut_right(8.);
     if searching {
         ui.icon_button(head.cut_right(34.).center(32., 32.), g::BACK, tr("Clear search"), Act::Open(What::Settings(p)));
+    } else if let Some((_, query, _)) = &ui.st.search_return {
+        let label = format!("{} · {query}", tr("Back to search"));
+        let back = ui.icon_button(head.cut_left(36.).center(32., 32.), g::BACK, &label, Act::BackToSearch);
+        back.tip = Some(label);
     }
     let width = if head.w < 270. { head.w } else { (head.w * 0.46).min(250.) };
     let search = head.cut_right(width);

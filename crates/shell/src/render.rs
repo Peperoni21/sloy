@@ -53,6 +53,9 @@ pub fn run(headless: bool, args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         st.cfg.bar.icons_only = has("icons-only");
+        if has("prism") {
+            st.cfg.look.start_icon = smooth_core::config::StartIcon::Prism;
+        }
         if has("no-background") {
             st.cfg.bar.hidden_parts.push(smooth_core::config::BarPart::Background);
         }
@@ -148,7 +151,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tray.clear();
             return Some(vec![What::Settings(Page::Look), What::Player, What::Quick(Quick::Main)]);
         }
-        "home" => What::Home,
+        "home" | "agenda" => {
+            st.tab = st.cfg.home.first_tab().unwrap_or_default();
+            st.agenda_open = name == "agenda";
+            What::Home(Island::Status)
+        }
+        "stash" => What::Home(Island::Status),
         "player" => What::Player,
         "materials" => What::Menu(Menu::Material),
         "quick-more" => {
@@ -159,11 +167,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
-            What::Home
+            What::Home(Island::Status)
         }
         "notes" => {
             st.tab = Tab::Notes;
-            What::Home
+            What::Home(Island::Status)
         }
         "start" => What::Start,
         "search" => {
@@ -211,7 +219,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "newer" => {
             st.update = new_version(true);
-            What::Home
+            What::Home(Island::Status)
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -257,6 +265,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "wifi" => What::Quick(Quick::Wifi),
+        "connections" => What::Quick(Quick::Connections),
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "mixer" | "mixer-empty" => {
             st.mixer = true;
@@ -279,6 +288,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome0" | "welcome" => What::Welcome(SetupStep::Intro),
         "welcome1" | "welcome-look" => What::Welcome(SetupStep::Appearance),
         "welcome-panel" => What::Welcome(SetupStep::Panel),
+        "welcome-resources" => What::Welcome(SetupStep::Resources),
         "welcome2" | "welcome-music" => What::Welcome(SetupStep::Music),
         "welcome-windows" => What::Welcome(SetupStep::Windows),
         _ => match name.split_once('-') {
@@ -422,7 +432,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st, &s.draw, p.area()))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -474,6 +484,9 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, lens: Option<&Bitmap
 }
 
 fn shadow(p: &Painter, st: &State, r: Rect, radius: f32) {
+    if st.flat() {
+        return;
+    }
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 3.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.010 } else { 0.005 }));
@@ -481,6 +494,10 @@ fn shadow(p: &Painter, st: &State, r: Rect, radius: f32) {
 }
 
 fn tint(p: &Painter, st: &State, r: Rect, radius: f32) {
+    if st.material() == smooth_core::config::Glass::Solid {
+        p.fill(r, radius, st.pal.solid);
+        return;
+    }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
@@ -525,7 +542,7 @@ fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, frame: &Fra
                     a = a.center(a.w * k, a.h * k).offset(0., offset);
                 }
             }
-            draw_sprite(p, &st.pal, &s.draw, a);
+            draw_sprite(p, st, &s.draw, a);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -553,10 +570,19 @@ fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, frame: &Fra
         if let Some((r, h)) = out.body {
             p.clip(r);
             let scroll = frame.scroll.clamp(0.0, (h - r.h).max(0.0));
+            let mut preview = None;
             p.inner(rect(r.x, r.y - scroll, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
+                if let Some((x, y)) = pointer.filter(|&(x, y)| r.contains(x, y)) {
+                    if let Some(s) = o.spots.iter().rev().find(|s| s.r.contains(x - r.x, y - r.y + scroll)) {
+                        preview = out.preview_rect(s);
+                        if let Some(q) = s.glow {
+                            p.fill(s.r, q, st.pal.glow);
+                        }
+                    }
+                }
                 if let Some((r, q)) = o.ring {
                     p.stroke(r, q, 2.0, st.pal.accent);
                 }
@@ -565,6 +591,9 @@ fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, frame: &Fra
                 }
             });
             p.unclip();
+            if let Some(r) = preview {
+                p.stroke(r.inset(1., 1.), 10., 2., st.pal.accent);
+            }
         }
     });
     out
@@ -585,7 +614,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
-    let liquid = st.cfg.look.glass == smooth_core::config::Glass::Liquid;
+    let liquid = st.material() == smooth_core::config::Glass::Liquid;
     let background = |p: &mut Painter| {
         match &st.wallpaper {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
@@ -871,6 +900,79 @@ fn bar_settings_can_hide_and_restore_the_primary_display() -> Result<()> {
 }
 
 #[test]
+fn resource_modes_respect_monitor_and_manual_limits() {
+    let mut st = sample(true, None, None);
+    for (mode, full, quarter) in [("performance", 60., 60.), ("balanced", 120., 100.), ("quality", 400., 100.), ("super-performance", 60., 60.)] {
+        st.cfg = Config::parse(&format!("[general]\nresource_mode='{mode}'"));
+        assert_eq!(st.glass_rate(2), full, "{mode}");
+        st.cfg.look.frame_rate = smooth_core::config::FrameRate::Quarter;
+        assert_eq!(st.glass_rate(2), quarter);
+        assert_eq!(st.glass_rate(1), 60.);
+        assert_eq!(st.animations(), mode != "super-performance");
+        assert!(!st.cfg.look.refract_windows);
+    }
+}
+
+#[test]
+fn prism_is_selectable_and_preserved() {
+    let cfg = Config::parse("[look]\nstart_icon='prism'");
+    use smooth_core::config::StartIcon;
+    assert_eq!(cfg.look.start_icon, StartIcon::Prism);
+    assert_eq!(Config::parse("[look]").look.start_icon, StartIcon::Layers);
+    let path = std::env::temp_dir().join(format!("layers-prism-{}.toml", std::process::id()));
+    cfg.save(&path).unwrap();
+    assert_eq!(Config::load(&path).look.start_icon, StartIcon::Prism);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn resource_modes_can_be_compared_and_selected_in_both_flows() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 800. };
+    let mut st = sample(true, None, None);
+    for name in ["welcome-resources", "settings-resources"] {
+        let target = pick(&mut st, name).expect("resource screen").remove(0);
+        for width in [260, 340, 640] {
+            let mut out = Out::default();
+            gfx.offscreen(width, 1200, 1., |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                views::body(&mut ui, &target);
+                out = ui.out;
+            })?;
+            let cards: Vec<_> = out.spots.iter().filter(|s| matches!(s.role, Role::Radio(_))).collect();
+            assert_eq!(cards.len(), 4);
+            assert_eq!(cards.iter().filter(|s| s.role == Role::Radio(true)).count(), 1);
+            let original = st.cfg.general.resource_mode;
+            for (label, rate) in [("Quality mode", 240.), ("Balanced", 120.), ("Performance mode", 60.), ("Super performance", 60.)] {
+                let card = cards.iter().find(|s| s.label == tr(label)).expect("selectable profile");
+                assert!(card.r.right() <= width as f32);
+                if rate > 60. {
+                    assert!(card.detail.contains(&format!("{rate:.0}")));
+                }
+                if card.role == Role::Radio(true) {
+                    assert!(matches!(card.act, Act::MeasureResources), "selecting the current mode should retry a failed reading");
+                } else {
+                    let Act::Set(change) = &card.act else { panic!("missing profile action") };
+                    change(&mut st.cfg);
+                }
+                assert_eq!(st.glass_rate(1), rate);
+                if rate == 60. {
+                    assert_eq!(st.material(), smooth_core::config::Glass::Solid);
+                }
+                assert_eq!(st.flat(), label == "Super performance");
+                st.cfg.general.resource_mode = original;
+            }
+            st.cfg.general.resource_mode = smooth_core::config::ResourceMode::Balanced;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn settings_routes_and_search_reach_nested_controls() -> Result<()> {
     let _queue = unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
@@ -925,7 +1027,12 @@ fn settings_routes_and_search_reach_nested_controls() -> Result<()> {
         assert!(overview.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::Displays)))));
     }
     let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 720. };
-    for (q, target, label) in [("Wi-Fi", Page::Quick, "Network"), (tr("Autostart"), Page::Startup, "Start with Windows"), (tr("Bar width"), Page::Bar, "Bar width")] {
+    for (q, target, label) in [
+        ("Wi-Fi", Page::Quick, "Network"),
+        (tr("Autostart"), Page::Startup, "Start with Windows"),
+        (tr("Bar width"), Page::Bar, "Bar width"),
+        (tr("Performance mode"), Page::Resources, "Performance mode"),
+    ] {
         st.drafts.insert(Field::Settings, TextBox::new(q));
         let out = draw(&st, ctx, Page::Overview, true)?;
         let hit = out.spots.iter().find(|s| matches!(s.act, Act::Setting(_, _))).expect("search hit");
@@ -934,6 +1041,289 @@ fn settings_routes_and_search_reach_nested_controls() -> Result<()> {
         st.drafts.remove(&Field::Settings);
         let body = draw(&st, ctx, target, true)?;
         assert!(body.spots.iter().any(|s| s.label == tr(label) && (s.r.cy() - r.cy()).abs() < 1.), "incorrect search destination {label}");
+    }
+    st.cfg.general.resource_mode = smooth_core::config::ResourceMode::Performance;
+    st.cfg.bar.set_island(Island::Status, false);
+    st.cfg.bar.show_track = false;
+    for icons_only in [false, true] {
+        st.cfg.bar.icons_only = icons_only;
+        for (query, target, label) in [
+            (tr("Blur"), Page::Effects, tr("Blur")),
+            (tr("Clock and status"), Page::BarIslands, tr("Clock and status")),
+            (tr("Equalizer"), Page::BarDetails, tr("Equalizer")),
+            (tr("Prism"), Page::Search, tr("Start icon")),
+            ("Win+V", Page::Keys, "Win+V"),
+        ] {
+            st.drafts.insert(Field::Settings, TextBox::new(query));
+            let out = draw(&st, ctx, Page::Overview, true)?;
+            let mut hits = out.spots.iter().filter(|s| matches!(s.act, Act::Setting(_, _))).take(3);
+            assert!(hits.any(|s| matches!(s.act, Act::Setting(p, _) if p == target) && s.label == label), "missing {label} in {query}");
+            st.drafts.remove(&Field::Settings);
+        }
+        let body = draw(&st, ctx, Page::Effects, true)?;
+        assert!(body.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::Resources)))));
+        assert_eq!(st.cfg.general.resource_mode, smooth_core::config::ResourceMode::Performance);
+        assert!(!st.cfg.bar.shows_island(Island::Status));
+    }
+    st.cfg.bar.icons_only = false;
+    st.cfg.bar.set_island(Island::Pill, false);
+    st.drafts.insert(Field::Settings, TextBox::new(tr("Equalizer")));
+    let out = draw(&st, ctx, Page::Overview, true)?;
+    let hit = out.spots.iter().find(|s| s.label == tr("Equalizer")).unwrap();
+    let Act::Setting(Page::BarDetails, r) = &hit.act else { panic!("no way to restore music") };
+    assert!(hit.detail.contains(tr("Hidden from the bar")));
+    st.drafts.remove(&Field::Settings);
+    let body = draw(&st, ctx, Page::BarDetails, true)?;
+    assert!(body.spots.iter().any(|s| s.label == tr("Show again") && (s.r.cy() - r.cy()).abs() < 1.));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Russian locale applies to the whole process. Run separately."]
+fn russian_settings_queries_surface_the_controls() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 720. };
+    let mut st = sample(true, None, None);
+    smooth_core::i18n::set_language(smooth_core::config::Lang::Ru);
+    st.mods = crate::mods::Registry::scan(&mut st.cfg, &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods"));
+    let mut failures = Vec::new();
+    for limited in [false, true] {
+        if limited {
+            st.cfg.general.resource_mode = smooth_core::config::ResourceMode::Performance;
+            st.cfg.bar.set_island(Island::Status, false);
+            st.cfg.bar.show_track = false;
+            st.cfg.feeds.clipboard = false;
+        }
+        for (queries, page, label) in [
+            ("добрый день|имя|приветствие", Page::General, "Ваше имя"),
+            ("вернуть часы|дата справа", Page::BarIslands, "Часы и индикаторы"),
+            ("пуск|призма|значок Windows", Page::Search, "Значок «Пуска»"),
+            ("размытие|стекло|блюр", Page::Effects, "Размытие"),
+            ("буфер|история|Win+V", Page::Home, "Показывать вкладку «Буфер обмена»"),
+            ("буфер|история|Win+V", Page::Privacy, "Сохранять историю буфера обмена"),
+            ("буфер|история|Win+V", Page::Keys, "Win+V"),
+            ("музыка|звезда|Яндекс", Page::Mods, "Яндекс Музыка"),
+            ("тормозит|нагрузка|видеопамять", Page::Resources, ""),
+        ] {
+            for query in queries.split('|') {
+                st.drafts.insert(Field::Settings, TextBox::new(query));
+                gfx.offscreen(620, 480, 1., |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::settings::body(&mut ui, Page::Overview);
+                    let hits = ui
+                        .out
+                        .spots
+                        .iter()
+                        .filter_map(|s| match s.act {
+                            Act::Setting(page, _) => Some((page, s.label.as_str())),
+                            _ => None,
+                        })
+                        .take(3)
+                        .collect::<Vec<_>>();
+                    if !hits.iter().any(|&(p, name)| p == page && (label.is_empty() || name == label)) {
+                        failures.push(format!("{query} → {page:?} {label}: {hits:?}"));
+                    }
+                })?;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn today_keeps_all_seven_events_and_the_input_accessible_on_short_screens() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = sample(true, None, None);
+    st.events.clear();
+    st.day = Date::new(2026, 8, 1);
+    st.cfg.general.week_starts_monday = true;
+    st.month = true;
+    st.tab = Tab::Todo;
+    st.timer = Some(Timer { total: 60, ends: Instant::now() + Duration::from_secs(60), paused: None, focus: false });
+    st.own = (1..=7).map(|i| OwnEvent { start: st.day.at(600 + 30 * i), title: format!("Meeting {i}") }).collect();
+    assert_eq!(st.event_dots(st.day), 3);
+    st.drafts.insert(Field::Todo, TextBox::new("Lunch 13:00"));
+    for (height, scale) in [(720., 1.), (720., 1.25), (600., 1.5), (540., 2.)] {
+        let ctx = Ctx { apps: 0, monitor: 1, w: 960., h: height };
+        for floating in [false, true] {
+            st.cfg.bar.floating_panels = floating;
+            for open in [false, true] {
+                st.agenda_open = open;
+                let (w, h) = views::home::size(&st, ctx);
+                gfx.offscreen((w * scale) as u32, (h * scale) as u32, scale, |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::home::draw(&mut ui);
+                    let controls = &ui.out.spots;
+                    assert!(controls.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda)) && s.r.h >= 36. && s.r.bottom() <= h));
+                    assert!(controls.iter().any(|s| matches!(s.act, Act::Agenda(v) if v != open) && s.r.h >= 32.));
+                    if open {
+                        let (area, total) = ui.out.body.unwrap();
+                        p.inner(rect(0., 0., area.w, total), |p| {
+                            let mut body = Ui::new(p, &st, ctx);
+                            views::home::body(&mut body);
+                            assert_eq!(body.out.spots.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
+                            assert!(body.out.spots.iter().all(|s| s.r.bottom() <= total));
+                        });
+                    } else {
+                        let days: Vec<_> = controls.iter().filter(|s| matches!(s.role, crate::ui::Role::Radio(_)) && matches!(s.act, Act::Day(_))).collect();
+                        assert_eq!(days.len(), 42);
+                        assert!(days.iter().all(|s| s.r.h >= 25.));
+                        if controls.iter().any(|s| matches!(s.act, Act::Field(Field::Todo))) {
+                            assert!(controls.iter().any(|s| matches!(s.act, Act::KeepTask)));
+                            assert!(controls.iter().any(|s| matches!(s.act, Act::Submit(Field::Todo))));
+                        }
+                    }
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_items_have_context_menus_and_match_the_fixed_preview() -> Result<()> {
+    use smooth_core::config::{Edge, QuickItem, QuickTile};
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = sample(true, None, None);
+    let mut icon = os::tray::Icon::default();
+    icon.image = Some(Arc::new(Pixels { w: 1, h: 1, bgra: vec![255; 4] }));
+    st.tray.push(icon);
+    st.more_quick = true;
+    let render = |st: &State, ctx: Ctx, what: What, scale: f32| -> Result<(Out, Out)> {
+        let (w, h) = views::size(st, &gfx.shared, ctx, &what);
+        let mut result = (Out::default(), Out::default());
+        gfx.offscreen((w * scale).ceil() as u32, (h * scale).ceil() as u32, scale, |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            views::draw(&mut ui, &what);
+            result.0 = ui.out;
+            if let Some((r, height)) = result.0.body {
+                p.inner(rect(0., 0., r.w, height), |p| {
+                    let mut ui = Ui::new(p, st, ctx);
+                    views::body(&mut ui, &what);
+                    result.1 = ui.out;
+                });
+            }
+        })?;
+        Ok(result)
+    };
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1920., h: 1080. };
+    let items = || QuickItem::CONTROLS.into_iter().chain(QuickTile::ALL.iter().copied().map(QuickItem::Action));
+    for (w, h, scale, edge, floating) in [(1920., 1080., 1., Edge::Bottom, false), (800., 540., 1.25, Edge::Top, true), (640., 360., 2., Edge::Bottom, true)] {
+        let ctx = Ctx { w, h, ..ctx };
+        st.cfg.bar.floating_panels = floating;
+        st.cfg.bar.edge = edge;
+        let (mut main, body) = render(&st, ctx, What::Quick(Quick::Main), scale)?;
+        main.spots.extend(body.spots);
+        let (preview, settings) = render(&st, ctx, What::Settings(Page::QuickActions), scale)?;
+        let list = preview.body.unwrap().0;
+        for item in items() {
+            assert!(main.spots.iter().any(|s| matches!(s.alt, Act::Open(What::Menu(Menu::QuickItem(i))) if item == i)), "{item:?} at {w}×{h}");
+            let cell = preview.spots.iter().find(|s| matches!(s.act, Act::HideQuick(i) if i == item)).unwrap();
+            assert!(cell.r.w > 0. && cell.r.h > 0. && (cell.r.x >= list.right() || cell.r.bottom() <= list.y));
+            if matches!(item, QuickItem::Action(_)) {
+                let row = settings.spots.iter().find(|s| s.preview == Some(PreviewTarget::Quick(item)) && s.role == Role::Toggle(true)).unwrap();
+                assert_eq!(preview.preview_rect(row), Some(cell.r));
+            }
+        }
+        assert!(main.spots.iter().any(|s| matches!(s.alt, Act::TrayMenu(_))));
+        for s in &main.spots {
+            let item = match s.act {
+                Act::Wifi(_) | Act::Open(What::Quick(Quick::Wifi)) => QuickItem::Network,
+                Act::Bluetooth(_) | Act::Open(What::Quick(Quick::Bluetooth)) => QuickItem::Bluetooth,
+                Act::Mute | Act::Slide(Slide::Volume) => QuickItem::Volume,
+                Act::Slide(Slide::Brightness(_)) => QuickItem::Brightness,
+                _ => continue,
+            };
+            assert!(matches!(s.alt, Act::Open(What::Menu(Menu::QuickItem(i))) if item == i));
+        }
+    }
+    for item in items() {
+        let (menu, _) = render(&st, ctx, What::Menu(Menu::QuickItem(item)), 1.)?;
+        assert!(menu.spots.iter().any(|s| matches!(s.act, Act::HideQuick(i) if item == i)));
+        assert_eq!(menu.spots.iter().any(|s| matches!(s.act, Act::Open(What::Quick(Quick::Sound)))), item == QuickItem::Volume);
+        assert_eq!(menu.spots.iter().any(|s| matches!(s.act, Act::Open(What::Quick(Quick::Connections)))), matches!(item, QuickItem::Network | QuickItem::Bluetooth));
+    }
+    let second = st.displays[1].key.clone();
+    st.editing_display = Some(second.clone());
+    let item = QuickItem::Action(QuickTile::Focus);
+    st.cfg.bar.edit(Some(&second)).quick.set_visible(item, false);
+    let (preview, rows) = render(&st, ctx, What::Settings(Page::QuickActions), 1.)?;
+    assert!(!preview.spots.iter().any(|s| matches!(s.act, Act::HideQuick(i) if i == item)));
+    let restore = rows.spots.iter().find(|s| s.label == tr("Focus") && s.role == Role::Toggle(false)).unwrap();
+    let Act::Set(change) = &restore.act else { panic!("missing restore action") };
+    change(&mut st.cfg);
+    assert_eq!(st.edited_bar().quick, st.cfg.bar.quick);
+    st.cfg.bar.edit(Some(&second)).quick.set_visible(item, false);
+    let undo = What::Menu(Menu::RestoreQuick { item, key: Some(second), inherited: true });
+    let (menu, _) = render(&st, ctx, undo, 1.)?;
+    let Act::Set(restore) = &menu.spots[0].act else { panic!("missing undo action") };
+    restore(&mut st.cfg);
+    assert!(st.cfg.bar.displays.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an interactive desktop and a fresh SLOY_HOME"]
+fn quick_right_click_hides_and_restores_without_activating_the_action() -> Result<()> {
+    use crate::app::{App, Run};
+    use crate::overlay::Slot;
+    use crate::win::{Button, Ev};
+    use smooth_core::config::{Edge, QuickItem, QuickTile};
+    let profile = os::util::data_dir();
+    assert!(os::util::home_override().is_some() && !profile.exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.motion.reduced = true;
+    let monitor = app.screens[0].m.id;
+    let key = app.st.edit_key(monitor);
+    let item = QuickItem::Action(QuickTile::Quiet);
+    let click = |app: &mut App, slot: Slot, button: Button, find: fn(&Spot) -> bool| -> Result<()> {
+        let screen = &mut app.screens[0];
+        screen.refresh(&app.st, app.motion, &app.shown, views::topic::ALL)?;
+        let surface = screen.surface(slot).unwrap();
+        let place = surface.page.order().into_iter().find(|&p| surface.page.spot(p).is_some_and(find)).expect("control missing");
+        let (_, r) = screen.spot(slot, place).unwrap();
+        let (x, y) = ((r.cx() * screen.scale).round() as i32, (r.cy() * screen.scale).round() as i32);
+        let input = screen.input;
+        app.input(Ev::Press(input, button, x, y));
+        app.input(Ev::Release(input, button, x, y));
+        Ok(())
+    };
+    for (edge, floating) in [(Edge::Bottom, false), (Edge::Top, true)] {
+        app.st.cfg.bar.edge = edge;
+        app.st.cfg.bar.floating_panels = floating;
+        let before = app.st.cfg.clone();
+        let slot = if floating { Slot::Pop } else { Slot::Bar(Island::Status) };
+        app.open(What::Quick(Quick::Main), Some(monitor), None);
+        click(&mut app, slot, Button::Right, |s| s.label == tr("Do not disturb"))?;
+        assert_eq!(app.shown.menu.as_ref().unwrap().what, What::Menu(Menu::QuickItem(item)));
+        assert_eq!(app.st.cfg, before);
+        click(&mut app, Slot::Menu, Button::Left, |s| matches!(s.act, Act::HideQuick(_)))?;
+        assert_eq!(app.panel(), Some(&What::Quick(Quick::Main)));
+        assert_eq!(app.st.cfg.alerts, before.alerts);
+        assert!(!app.st.bar_on(monitor).quick.shows(item));
+        app.save();
+        assert!(!Config::load(&profile.join("config.toml")).bar.for_display(key.as_deref()).quick.shows(item));
+        click(&mut app, Slot::Menu, Button::Left, |s| s.label == tr("Show again"))?;
+        assert_eq!(app.st.cfg, before);
+        app.close(false);
     }
     Ok(())
 }
@@ -995,7 +1385,7 @@ fn custom_bar_and_quick_actions_follow_the_selected_display() -> Result<()> {
     change(&mut st, &controls, tr("Volume"));
     let actions = render(&st, ctx, What::Settings(Page::QuickActions), true)?;
     change(&mut st, &actions, tr("Move down"));
-    change(&mut st, &actions, tr("Quiet"));
+    change(&mut st, &actions, tr("Do not disturb"));
     let style = st.cfg.bar.edit(Some(&second));
     style.quick.width = 368.;
     style.app_width = 140.;
@@ -1013,10 +1403,10 @@ fn custom_bar_and_quick_actions_follow_the_selected_display() -> Result<()> {
     let menu = render(&st, other, quick.clone(), false)?;
     assert!(menu.spots.iter().any(|s| matches!(s.act, Act::CustomizeQuick)));
     assert!(menu.spots.iter().any(|s| matches!(s.act, Act::ColorPicker)));
-    assert!(!menu.spots.iter().any(|s| matches!(s.act, Act::Wifi(_) | Act::Mute | Act::Slide(Slide::Volume)) || s.label == tr("Quiet")));
+    assert!(!menu.spots.iter().any(|s| matches!(s.act, Act::Wifi(_) | Act::Mute | Act::Slide(Slide::Volume)) || s.label == tr("Do not disturb")));
     let first = render(&st, ctx, quick.clone(), false)?;
     assert!(first.spots.iter().any(|s| matches!(s.act, Act::Mute)));
-    assert!(first.spots.iter().any(|s| s.label == tr("Quiet")));
+    assert!(first.spots.iter().any(|s| s.label == tr("Do not disturb")));
     let q = &mut st.cfg.bar.edit(Some(&second)).quick;
     q.hidden = QuickTile::ALL.to_vec();
     q.bluetooth = false;
@@ -1036,7 +1426,13 @@ fn custom_bar_and_quick_actions_follow_the_selected_display() -> Result<()> {
     let q = &st.bar_on(42).quick;
     assert!(q.hidden.is_empty() && !q.volume);
     assert_eq!(q.order, QuickTile::ALL);
-    change(&mut st, &controls, tr("Use shared settings"));
+    let reset = controls.spots.iter().find(|s| s.label == tr("Use shared settings")).unwrap();
+    let Act::Open(What::Menu(Menu::ResetDisplay(key, number))) = &reset.act else { panic!("reset must ask first") };
+    assert_eq!(key, &second);
+    let dialog = render(&st, other, What::Menu(Menu::ResetDisplay(key.clone(), *number)), false)?;
+    assert_eq!(dialog.spots[0].label, tr("Cancel"));
+    assert!(st.cfg.bar.displays.contains_key(&second));
+    change(&mut st, &dialog, tr("Use shared settings"));
     assert_eq!(st.bar_on(42), &original);
     assert!(st.cfg.bar.displays.is_empty());
     Ok(())
@@ -1092,7 +1488,65 @@ fn custom_bar_settings_preserve_apps_and_remove_empty_targets() -> Result<()> {
     let mut clock = Out::default();
     gfx.offscreen(w as u32, h as u32, 1., |p| clock = view(p, &st, ctx, &What::Island(Island::Status), p.area()))?;
     assert_eq!(clock.spots.len(), 1);
-    assert!(matches!(clock.spots[0].act, Act::Toggle(What::Home)));
+    assert!(matches!(clock.spots[0].act, Act::Toggle(What::Home(Island::Status))));
+    Ok(())
+}
+
+#[test]
+fn status_shortcuts_follow_visible_icons_and_handle_missing_hardware() -> Result<()> {
+    use smooth_core::config::BarPart;
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st = sample(true, None, None);
+    let ctx = Ctx { apps: 0, monitor: 1, w: 800., h: 360. };
+    st.cfg.bar.quick.width = 368.;
+    for (network, volume) in [(true, true), (true, false), (false, true), (false, false)] {
+        st.cfg.bar.hidden_parts = BarPart::ALL.iter().copied().filter(|p| !matches!(p, BarPart::Clock) && !(network && *p == BarPart::Network || volume && *p == BarPart::Volume)).collect();
+        let what = What::Island(Island::Status);
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
+        gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1., |p| {
+            let out = view(p, &st, ctx, &what, p.area());
+            assert_eq!(out.spots.len(), 1 + usize::from(network) + usize::from(volume));
+            assert!(out.spots.windows(2).all(|s| s[0].r.right() <= s[1].r.x));
+            for (page, visible) in [(Quick::Connections, network), (Quick::Sound, volume)] {
+                let hit = out.spots.iter().find(|s| matches!(s.alt, Act::Open(What::Quick(q)) if q == page));
+                assert_eq!(hit.is_some(), visible);
+                if let Some(s) = hit {
+                    assert!(matches!(s.act, Act::Toggle(What::Quick(Quick::Main))));
+                    assert!(s.r.w >= 24. && s.tip.is_some());
+                }
+            }
+        })?;
+    }
+    st.sound = Default::default();
+    st.net = os::net::Net { name: "Wired network".into(), online: true, ..Default::default() };
+    for q in [Quick::Sound, Quick::Connections] {
+        let what = What::Quick(q);
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
+        assert!(h <= ctx.h);
+        gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1., |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::draw(&mut ui, &what);
+            let (r, height) = ui.out.body.unwrap();
+            let mut spots = ui.out.spots;
+            p.inner(rect(0., 0., r.w, height), |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                views::body(&mut ui, &what);
+                assert!(ui.out.spots.iter().all(|s| s.r.bottom() <= height && s.r.right() <= r.w));
+                spots.extend(ui.out.spots);
+            });
+            let link = |url| spots.iter().any(|s| matches!(&s.act, Act::Url(u) if u == url));
+            assert!(!spots.iter().any(|s| matches!(s.act, Act::Wifi(_) | Act::Bluetooth(_) | Act::Output(_) | Act::Slide(Slide::App(_)))));
+            if q == Quick::Sound {
+                assert!(link("ms-settings:sound"));
+            } else {
+                assert!(link("ms-settings:network") && link("ms-settings:bluetooth"));
+            }
+        })?;
+    }
     Ok(())
 }
 
@@ -1112,7 +1566,10 @@ fn status_shows_keyboard_language_beside_the_clock() -> Result<()> {
         let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
         let mut out = Out::default();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| out = view(p, &st, ctx, &what, rect(0.0, 0.0, w, h)))?;
-        let home = out.spots.iter().find(|s| matches!(s.act, Act::Toggle(What::Home))).unwrap();
+        let home = out.spots.iter().find(|s| s.label == tr("Today")).unwrap();
+        assert!(home.tip.is_some());
+        let Act::Toggle(panel) = &home.act else { panic!("clock must toggle its panel") };
+        assert_eq!(crate::overlay::grows_from(&st, ctx.monitor, panel), Some(Island::Status), "clicking the clock expanded a different capsule");
         assert!(home.detail.contains(language), "Missing {language} in {}", home.detail);
         assert_eq!(*clock_x.get_or_insert(home.r.x), home.r.x);
     }
@@ -1344,7 +1801,7 @@ fn appearance_materials_sliders_and_quick_actions_work_at_both_scales() -> Resul
         let retry = draw(&st, bluetooth, rect(0., 0., 384., 96.), true)?;
         assert!(retry.spots.iter().any(|s| matches!(s.act, Act::BluetoothDevice(action) if action == request)));
         let (w, h) = views::home::size(&st, ctx);
-        let home = draw(&st, What::Home, rect(0., 0., w, h), false)?;
+        let home = draw(&st, What::Home(Island::Status), rect(0., 0., w, h), false)?;
         let agenda = home.spots.iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap();
         assert!(agenda.r.h >= 36.0 && agenda.r.bottom() <= h);
     }
@@ -1378,20 +1835,20 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
         let hit = |x: f32| pill.spots.iter().rev().find(|s| s.r.contains(x, 23.0)).unwrap();
         assert_eq!(hit(22.0).label, tr("Yandex Music"));
         assert!(matches!(hit(22.0).act, Act::Open(What::Music)));
-        assert!(matches!(hit(90.0).act, Act::Toggle(What::Home)));
+        assert!(matches!(hit(90.0).act, Act::Toggle(What::Home(Island::Pill))));
         let player = draw(&st, What::Player)?;
         assert_eq!(player.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
         if playing.is_some() {
             assert!(matches!(hit(58.0).act, Act::Toggle(What::Player)));
             assert!(player.spots.iter().any(|s| matches!(s.act, Act::Slide(Slide::Seek))));
             assert!(player.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Other))));
-            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home))));
+            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home(Island::Pill)))));
         }
         assert!(player.spots.iter().any(|s| matches!(s.act, Act::Close)));
-        let home = draw(&st, What::Home)?;
+        let home = draw(&st, What::Home(Island::Pill))?;
         let music = draw(&st, What::Music)?;
         assert!(music.spots.iter().any(|s| matches!(s.act, Act::Close)));
-        assert!(music.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home))));
+        assert!(music.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home(Island::Pill)))));
         assert_eq!(music.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
         assert!(music.spots.iter().all(|s| s.r.bottom() <= views::music::body(rect(0.0, 0.0, 864.0, 644.0)).y));
         assert_eq!(home.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Music))).count(), 1);
@@ -1416,7 +1873,7 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
     assert!(star.wave.is_none() && star.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
     st.cfg.bar.music_star = false;
     assert_eq!(st.pill(0), Pill::Idle);
-    assert!(draw(&st, What::Home)?.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
+    assert!(draw(&st, What::Home(Island::Status))?.spots.iter().any(|s| matches!(s.act, Act::Open(What::Music))));
     st.cfg.bar.show_track = true;
     assert!(draw(&st, pill)?.wave.is_some());
     for mode in ["pill-timer", "pill-toast", "pill-shot"] {
@@ -1537,7 +1994,67 @@ fn player_drag_crosses_apps_keeps_grip_and_saves_the_drop() -> Result<()> {
     app.input(Ev::Press(input, Button::Left, x, y));
     app.input(Ev::Move(input, x + 3, y));
     app.input(Ev::Release(input, Button::Left, x + 3, y));
-    assert_eq!(app.panel(), Some(&What::Home));
+    assert_eq!(app.panel(), Some(&What::Home(Island::Pill)));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Windows composition and mouse input in a fresh profile"]
+fn clock_home_opens_and_folds_at_the_clicked_capsule() -> Result<()> {
+    use crate::app::{App, Run};
+    use crate::overlay::{Shown, Slot};
+    use crate::win::{Button, Ev};
+    use smooth_core::config::{Edge, Island::*, Size};
+    assert!(os::util::home_override().is_some() && !os::util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.shown = Shown::default();
+    app.st.cfg.bar.order = vec![Apps, Pill, Status];
+    app.st.track = demo(true, None, None).track;
+    let draw = |app: &mut App| app.screens[0].refresh(&app.st, app.motion, &app.shown, views::topic::ALL);
+    for (edge, size) in [(Edge::Bottom, Size::Normal), (Edge::Top, Size::Large)] {
+        app.set(|cfg| {
+            cfg.bar.edge = edge;
+            cfg.general.size = size;
+        });
+        for (floating, hidden, bare) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+            app.st.cfg.bar.floating_panels = floating;
+            app.st.cfg.bar.hidden_islands = if hidden { vec![Pill] } else { vec![] };
+            app.st.cfg.bar.bare_islands = if bare { vec![Status] } else { vec![] };
+            draw(&mut app)?;
+            let s = &app.screens[0];
+            let clock = s.island(Status).unwrap();
+            let input = s.input;
+            let x = ((clock.right() - 24.) * s.scale).round() as i32;
+            let y = (clock.cy() * s.scale).round() as i32;
+            app.input(Ev::Press(input, Button::Left, x, y));
+            app.input(Ev::Release(input, Button::Left, x, y));
+            draw(&mut app)?;
+            let slot = if floating || bare { Slot::Pop } else { Slot::Bar(Status) };
+            assert_eq!(app.front(), Some((0, slot)), "focus must follow the panel opened by the clock");
+            let s = &app.screens[0];
+            let home = s.surface(slot).unwrap();
+            assert_eq!(views::title(&app.st, &home.what), tr("Today"));
+            assert_eq!(app.st.tab, Tab::Todo);
+            if floating || bare {
+                assert_eq!(s.island(Status), Some(clock));
+                assert!(home.rect.x <= clock.cx() && clock.cx() <= home.rect.right());
+            } else {
+                assert!(home.rect.h > clock.h);
+                assert!((home.rect.right() - clock.right()).abs() < 1.);
+            }
+            if !hidden {
+                assert_eq!(s.surface(Slot::Bar(Pill)).unwrap().what, What::Island(Pill));
+            }
+            app.close(false);
+            draw(&mut app)?;
+            assert_eq!(app.screens[0].island(Status), Some(clock));
+        }
+    }
     Ok(())
 }
 
@@ -1556,6 +2073,9 @@ fn capsule_pressure_respects_the_click_position_and_leaves_the_row_in_place() ->
     };
     let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
     app.st.cfg.bar.order = vec![Memory, Cpu, Apps, Pill, Status];
+    // Both counters start hidden in a new profile, independently of their order.
+    app.st.cfg.bar.set_island(Memory, true);
+    app.st.cfg.bar.set_island(Cpu, true);
     app.st.cfg.look.refract_windows = false;
     app.st.look.animations = true;
     app.shown = Shown::default();
@@ -1600,7 +2120,7 @@ fn capsule_pressure_respects_the_click_position_and_leaves_the_row_in_place() ->
 fn bar_workload() -> Result<()> {
     use crate::overlay::{Overlay, Shown};
     use std::hint::black_box;
-    fn time<T>(label: &str, count: u32, mut run: impl FnMut() -> T) {
+    fn time<T>(label: &str, count: u32, mut run: impl FnMut() -> T) -> u128 {
         let mut batches = Vec::new();
         for i in 0..22 {
             let start = Instant::now();
@@ -1613,6 +2133,7 @@ fn bar_workload() -> Result<()> {
         }
         batches.sort_unstable();
         eprintln!("bar-work {label} ns/op median={} p95={}", batches[10], batches[18]);
+        batches[10]
     }
 
     let _queue = unsafe {
@@ -1643,9 +2164,10 @@ fn bar_workload() -> Result<()> {
     time("layout-64", 500, || layout::islands(&st, &gfx.shared, &mut ctx, None));
     time("wrapped-hint", 200, || gfx.shared.measure(black_box("Show only app icons. Turn off to restore your layout."), 12., 400, Some(360.)));
     let mut sampler = os::stats::Sampler::default();
-    time("all-stats", 8, || sampler.sample());
-    time("bar-stats", 8, || sampler.sample_for(os::stats::Measures { cpu: true, memory: true, disks: true, ..Default::default() }));
+    let full = time("all-stats", 8, || sampler.sample());
+    let bar = time("bar-stats", 8, || sampler.sample_for(os::stats::Measures { cpu: true, memory: true, disks: true, ..Default::default() }));
     time("cpu-ram", 64, || sampler.sample_for(os::stats::Measures { cpu: true, memory: true, ..Default::default() }));
+    assert!(bar * 2 < full, "a warm CPU/RAM/free-space badge costs {bar} ns, budget is half of a full sample ({full} ns)");
     Ok(())
 }
 
@@ -1686,6 +2208,17 @@ fn two_monitor_transitions() -> Result<()> {
         screen.restyle(&st, motion, false, Some(&wall))?;
         screen.tick(Instant::now(), &st, true, None);
         assert!(screen.liquid_warning().is_none());
+        let selected = st.cfg.look.clone();
+        use smooth_core::config::ResourceMode::*;
+        for mode in [Performance, SuperPerformance, Balanced, Quality] {
+            st.cfg.general.resource_mode = mode;
+            let current = st.apply_look();
+            screen.restyle(&st, current, mode.opaque(), Some(&wall))?;
+            screen.refresh(&st, current, &shown, views::topic::ALL)?;
+            screen.tick(Instant::now(), &st, true, None);
+            assert_eq!(screen.surface(Slot::Bar(Island::Pill)).unwrap().glass.refractive(), !mode.opaque());
+            assert_eq!(st.cfg.look, selected);
+        }
         let from = screen.island(Island::Pill).unwrap();
         let limits = screen.island(Island::Ai).unwrap();
         shown.panel = Some(Panel { what: What::Settings(Page::Look), monitor: 1, from });
@@ -1706,6 +2239,9 @@ fn two_monitor_transitions() -> Result<()> {
             assert!(screen.surface(Slot::Player).is_none() && screen.surface(Slot::Pop).is_none());
         }
         let start = Slot::Bar(Island::Apps);
+        st.cfg.look.start_icon = smooth_core::config::StartIcon::Prism;
+        screen.refresh(&st, motion, &shown, views::topic::ALL)?;
+        assert!(st.prism_art.get().is_some_and(Option::is_some));
         assert_eq!(screen.surface(start).unwrap().page.start_spread(), Some(false));
         screen
             .with(&st, motion, start, |cx, panel| {
@@ -2019,7 +2555,7 @@ fn no_bulk_clear_when_filtered() -> Result<()> {
         gfx.offscreen(800, 600, 1., |p| {
             let mut ui = Ui::new(p, &st, ctx);
             views::clips::draw(&mut ui);
-            assert_eq!(ui.out.spots.iter().any(|s| matches!(s.act, Act::StashClear)), expected, "rows visible {} / {}", st.clips.len(), st.stash.items.len());
+            assert_eq!(ui.out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Menu(Menu::Clear(Tab::Stash, _))))), expected, "rows visible {} / {}", st.clips.len(), st.stash.items.len());
         })?;
     }
     Ok(())

@@ -11,6 +11,13 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
 
+mod footprint;
+mod gpu;
+pub use footprint::{Footprint, Reading};
+pub use gpu::{GpuSnapshot, GpuUsage};
+
+pub const CAPACITY_MS: u64 = 10_000;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Disk {
     pub letter: char,
@@ -49,14 +56,23 @@ pub struct Measures {
     pub network: bool,
 }
 
+impl Measures {
+    pub fn capacity_only(self) -> bool {
+        self == Self { disks: true, ..Self::default() }
+    }
+}
+
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: std::collections::HashMap<u32, (i64, i64)>,
+    capacity: Option<(Instant, Vec<Disk>)>,
     #[cfg(test)]
     activity_samples: usize,
+    #[cfg(test)]
+    volume_reads: usize,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
 }
@@ -109,8 +125,26 @@ impl Sampler {
         } else {
             self.net = None;
         }
+        // The small free-space label changes much less often than the CPU graph.
+        // Never replay cached data in the disk panel or across a hidden interval.
+        if !want.disks || want.disk_activity {
+            self.capacity = None;
+        }
         if want.disks {
-            out.disks = disks();
+            // A standalone capacity timer already runs at CAPACITY_MS. Avoid
+            // missing a refresh if its worker wakes a few milliseconds early.
+            if let Some((_, disks)) = self.capacity.as_ref().filter(|(at, _)| !want.capacity_only() && at.elapsed() < std::time::Duration::from_millis(CAPACITY_MS)) {
+                out.disks.clone_from(disks);
+            } else {
+                #[cfg(test)]
+                {
+                    self.volume_reads += 1;
+                }
+                out.disks = disks();
+                if !want.disk_activity {
+                    self.capacity = Some((Instant::now(), out.disks.clone()));
+                }
+            }
         }
         if want.disks && want.disk_activity {
             self.activity(&mut out.disks);
@@ -263,6 +297,26 @@ mod tests {
         assert_eq!(s, Stats::default());
         assert!(sampler.cpu.1 > 0);
     }
+    #[test]
+    fn resource_free_space_does_not_rescan_drives_on_cpu_ticks() {
+        let mut sampler = Sampler::default();
+        let bar = Measures { disks: true, cpu: true, ..Default::default() };
+        let first = sampler.sample_for(bar);
+        for _ in 0..5 {
+            assert_eq!(sampler.sample_for(bar).disks, first.disks);
+        }
+        assert_eq!(sampler.volume_reads, 1, "static badge should reuse the capacity reading");
+        sampler.capacity.as_mut().unwrap().0 -= std::time::Duration::from_secs(10);
+        sampler.sample_for(bar);
+        assert_eq!(sampler.volume_reads, 2, "stale free-space badge");
+        sampler.sample_for(Measures { disk_activity: true, ..bar });
+        sampler.sample_for(Measures { disk_activity: true, ..bar });
+        assert_eq!((sampler.volume_reads, sampler.activity_samples), (4, 2), "details need current values");
+        sampler.sample_for(Measures::default());
+        sampler.sample_for(bar);
+        assert_eq!(sampler.volume_reads, 5, "a newly shown badge must refresh immediately");
+    }
+
     #[test]
     fn free_space_badge_skips_physical_drive_counters() {
         let mut sampler = Sampler::default();

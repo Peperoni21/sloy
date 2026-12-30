@@ -58,6 +58,7 @@ pub struct Liquid {
     optics: smooth_shapes::color::Optics,
     strength: f32,
     pointer: Option<(f32, f32)>,
+    gap: Option<(f32, f32)>,
     light_velocity: (f32, f32),
     light_grace: Option<Instant>,
     next_light: Instant,
@@ -80,6 +81,12 @@ fn next_frame(due: Instant, now: Instant, period: Duration) -> Instant {
 }
 
 impl Liquid {
+    /// Only the measurement harness needs access to put timestamps on this queue.
+    #[cfg(feature = "gpu-timing")]
+    pub fn timing_context(&self) -> windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext {
+        self.gpu.context.clone()
+    }
+
     pub fn new(gfx: &Gfx, bitmap: &Rc<Bitmap>, w: i32, h: i32) -> Result<Self> {
         let cached = gfx.liquid_gpu.borrow().upgrade();
         let gpu = match cached {
@@ -102,6 +109,7 @@ impl Liquid {
             optics: Default::default(),
             strength: 0.65,
             pointer: None,
+            gap: None,
             light_velocity: (0., 0.),
             light_grace: None,
             next_light: now,
@@ -154,6 +162,7 @@ impl Liquid {
 
     pub fn suspend(&mut self) -> bool {
         self.pointer = None;
+        self.gap = None;
         self.light_grace = None;
         self.next_motion = None;
         self.capture_timing = CaptureTiming::new(Instant::now());
@@ -217,7 +226,12 @@ impl Liquid {
         Some(self.next_light)
     }
 
+    pub fn bridge_gap(&mut self, left: f32, right: f32) {
+        self.gap = Some((left, right));
+    }
+
     pub fn tick<'a>(&mut self, now: Instant, scale: f32, palette: &Palette, pointer: Option<(f32, f32)>, panes: impl Iterator<Item = &'a Glass> + Clone) -> Result<Option<Instant>> {
+        let gap = self.gap.take();
         if self.optics != palette.optics {
             if self.optics.smooth != palette.optics.smooth || self.optics.blur != palette.optics.blur {
                 self.capture_timing.next = now;
@@ -250,7 +264,7 @@ impl Liquid {
             next = Some(self.capture_timing.next);
         }
         let raw_pointer = pointer;
-        let pointer = raw_pointer.filter(|&xy| panes.clone().any(|g| gpu::near_rim(g.lens_shape(now).rect, scale, xy)));
+        let pointer = raw_pointer.filter(|&xy| gap.is_some() || panes.clone().any(|g| gpu::near_rim(g.lens_shape(now).rect, scale, xy)));
         let mut light_grace_due = None;
         let pointer = match (raw_pointer, pointer, self.pointer) {
             (Some(_), None, Some(current)) => {
@@ -296,7 +310,8 @@ impl Liquid {
                     }
                 }
                 let source = if source.rect == self.screen || live::covers(source.rect, r) { source } else { &self.wall };
-                pane.refract(&Scene { source, joins, ..scene }, now, at_rest)?;
+                let pointer = scene.pointer.map(|xy| gap.map_or(xy, |bounds| gpu::gap_anchor(r, scale, bounds, xy)));
+                pane.refract(&Scene { source, joins, pointer, ..scene }, now, at_rest)?;
             }
         }
         if moving {

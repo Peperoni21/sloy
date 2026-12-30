@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::QuickItem;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -20,6 +21,15 @@ const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
 
+pub fn clear_label(tab: Tab, count: usize) -> String {
+    let action = match tab {
+        Tab::Stash => tr("Clear unpinned items"),
+        Tab::Todo => tr("Clear completed tasks"),
+        Tab::Notes => tr("Clear notifications in Windows"),
+    };
+    format!("{action} · {count}")
+}
+
 /// Names what the uninstaller belongs to, which may be more than the app that was clicked.
 pub fn question(st: &State, id: &str) -> String {
     let name = match st.app(id).map(|a| &a.remove) {
@@ -32,6 +42,96 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     match m {
+        Menu::QuickItem(item) => {
+            let (_, name) = super::quick::item_info(*item);
+            let mut rows = vec![i(QUESTION, name, Act::None)];
+            match item {
+                QuickItem::Network | QuickItem::Bluetooth => rows.push(i(g::NETWORK, tr("Internet and Bluetooth"), Act::Open(What::Quick(Quick::Connections)))),
+                QuickItem::Volume => rows.push(i(g::SPEAKER, tr("Volume mixer"), Act::Open(What::Quick(Quick::Sound)))),
+                _ => {}
+            }
+            let edit = if matches!(item, QuickItem::Action(_)) { Act::CustomizeBar(Page::QuickActions) } else { Act::CustomizeQuick };
+            rows.extend([i(g::HIDE, tr("Remove from quick settings"), Act::HideQuick(*item)), None, i(g::EDIT, tr("Customize quick settings"), edit)]);
+            rows
+        }
+        Menu::RestoreQuick { item, key, inherited } => {
+            let (item, key, inherited) = (*item, key.clone(), *inherited);
+            let restore = Act::Set(Rc::new(move |cfg| {
+                cfg.bar.edit(key.as_deref()).quick.set_visible(item, true);
+                // Undoing a first edit must also restore automatic inheritance.
+                if let Some(k) = key.as_ref().filter(|k| inherited && cfg.bar.displays.get(*k) == Some(&cfg.bar.style)) {
+                    cfg.bar.displays.remove(k);
+                }
+            }));
+            let (_, name) = super::quick::item_info(item);
+            vec![i(QUESTION, &tr("Hidden · {}").replace("{}", name), Act::None), i(g::BACK, tr("Show again"), restore)]
+        }
+        Menu::Clear(tab, n) => {
+            let action = match tab {
+                Tab::Stash => Act::StashClear,
+                Tab::Todo => Act::TodoClear,
+                Tab::Notes => Act::NotesClear,
+            };
+            let label = clear_label(*tab, *n);
+            vec![i(QUESTION, &format!("{label}?"), Act::None), None, i(g::CLOSE, tr("Cancel"), Act::None), bad(g::DELETE, &label, action)]
+        }
+        Menu::ResetDisplay(key, number) => {
+            let key = key.clone();
+            let title = format!("{} {number} · {}", tr("Display"), tr("Use shared settings"));
+            vec![
+                i(QUESTION, &title, Act::None),
+                i(QUESTION, tr("Reset this bar and quick settings together?"), Act::None),
+                None,
+                i(g::CLOSE, tr("Cancel"), Act::None),
+                bad(
+                    g::RESTART,
+                    tr("Use shared settings"),
+                    Act::Set(Rc::new(move |cfg| {
+                        cfg.bar.displays.remove(&key);
+                    })),
+                ),
+            ]
+        }
+        Menu::Dock(slot, desktop) => vec![i(if *desktop { g::PIN } else { g::SCREEN }, if *desktop { tr("Keep above windows") } else { tr("Pin to desktop") }, Act::DesktopPin(*slot, !desktop))],
+        Menu::RestoreCapsule { island, key, package, icons_only, inherited } => {
+            let (island, key, package, icons_only, inherited) = (*island, key.clone(), package.clone(), *icons_only, *inherited);
+            let restore = Act::Set(Rc::new(move |cfg| {
+                if let Some(id) = &package {
+                    cfg.bar.edit(key.as_deref()).hidden_mods.retain(|v| v != id);
+                } else {
+                    cfg.bar.set_island_for(key.as_deref(), island, true);
+                    cfg.bar.edit(key.as_deref()).icons_only = icons_only;
+                }
+                if let Some(k) = key.as_ref().filter(|k| inherited && cfg.bar.displays.get(*k) == Some(&cfg.bar.style)) {
+                    cfg.bar.displays.remove(k);
+                }
+            }));
+            vec![i(QUESTION, tr("Capsule hidden"), Act::None), i(g::BACK, tr("Show again"), restore)]
+        }
+        Menu::Island(island, base) => {
+            use smooth_core::config::Island;
+            let mut rows = items(st, monitor, base);
+            let island = *island;
+            let name = match island {
+                Island::Mod(slot) => crate::mods::label(st, slot),
+                _ => super::settings::island_name(island),
+            };
+            let page = match island {
+                Island::Mod(_) => Page::Mods,
+                Island::Wallpaper | Island::Tray => Page::BarIslands,
+                _ => Page::BarDetails,
+            };
+            let hide = tr("Hide entire capsule · {}").replace("{}", name);
+            let configure = tr("Customize · {}").replace("{}", name);
+            let commands = [i(g::SETTINGS, &configure, Act::CustomizeBar(page)), i(g::HIDE, &hide, Act::HideCapsule(island))];
+            if **base == Menu::Bar {
+                rows.splice(0..0, commands.into_iter().chain([None]));
+            } else {
+                rows.push(None);
+                rows.extend(commands);
+            }
+            rows
+        }
         Menu::Material => super::appearance::materials()
             .into_iter()
             .map(|(value, label)| i(if value == st.cfg.look.glass { g::CHECK } else { g::BRUSH }, label, Act::Set(Rc::new(move |cfg| cfg.look.glass = value))))
@@ -95,13 +195,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v = vec![i(g::DOWNLOAD, tr("Update Layers"), Act::Open(What::Update)), None];
             }
             v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Overview))),
-                i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::SETTINGS, tr("Layers settings"), Act::Open(What::Settings(Page::Overview))),
+                i(g::APPS, tr("Capsules"), Act::CustomizeBar(Page::BarIslands)),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
+                bad(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                bad(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
             v
         }

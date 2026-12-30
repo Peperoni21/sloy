@@ -87,7 +87,9 @@ ffmpeg -framerate 30 -i 'frames/frame-%06d.png' -c:v libx264 -pix_fmt yuv420p -c
 - `home`, `player`, `notes`, `month`, `clips`, `start`, `search:текст`, `switcher`, `windows:ID`.
 - `quick`, `quick-more`, `wifi`, `bluetooth`, `mixer`, `power`, `sound`, `tray`, `weather`.
 - `widget-cpu`, `widget-memory`, `widget-network`, `widget-disk`, `widget-ai`, `widget-github`, `widget-screen-time`, `widget-wallpaper`, `widget-mod:ID`.
-- `settings-look`, `settings-bar`, `settings-quick`, `settings-mods`, `settings-general`, `welcome`, `welcome-look`. Вариант `desktop` открывает настройки оформления, плеер и быстрые настройки рядом на широком экране.
+- `settings-look`, `settings-bar`, `settings-quick`, `settings-mods`, `settings-general`, `settings-resources`, `welcome`, `welcome-look`, `welcome-resources`. Вариант `desktop` открывает настройки оформления, плеер и быстрые настройки рядом на широком экране.
+
+В `general.resource_mode` доступны `quality`, `balanced`, `performance` и `super-performance`. Последние два режима заменяют материал на непрозрачный и плоский соответственно. В `look.start_icon` выберите `layers` или `prism`. Для `--render bar` также доступен флаг `prism`. Статическая сцена показывает параметры. Замеры нагрузки, памяти, FPS и времени кадра выполняются в запущенной панели.
 
 ## Передача сцен без перезапуска
 

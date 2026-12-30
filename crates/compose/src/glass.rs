@@ -36,16 +36,21 @@ pub enum Backdrop {
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
+    /// Opaque fill only. Avoid even allocating the shadow texture.
+    Flat,
 }
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
-    pub shadow: CompositionNineGridBrush,
+    pub shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
 }
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
+        if matches!(backdrop, Backdrop::Flat) {
+            return Ok(Self { backdrop, shadow: None, shadow_reach: 0. });
+        }
         let (reach, corner) = ((38.0 * scale).round(), (24.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
@@ -56,7 +61,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach })
     }
 }
 
@@ -311,10 +316,15 @@ impl Glass {
         self.clear_lens()?;
         self.optics.set(if background { p.optics } else { Default::default() });
         self.bare.set(!background);
-        self.shadow.SetIsVisible(background && shadow)?;
+        let flat = matches!(s.backdrop, Backdrop::Flat);
+        self.shadow.SetIsVisible(background && shadow && !flat)?;
         self.backdrop.SetIsVisible(background)?;
-        self.tint.SetIsVisible(background)?;
-        self.rim.SetIsVisible(background)?;
+        self.tint.SetIsVisible(background && !flat)?;
+        self.rim.SetIsVisible(background && !flat)?;
+        if flat {
+            self.shadow.SetBrush(None::<&CompositionBrush>)?;
+            self.tint.SetBrush(None::<&CompositionBrush>)?;
+        }
         if !background {
             self.backdrop.SetBrush(None::<&CompositionBrush>)?;
             return Ok(());
@@ -334,7 +344,7 @@ impl Glass {
                 }
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            Backdrop::Solid | Backdrop::Flat => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -343,6 +353,8 @@ impl Glass {
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
+            } else {
+                f.SetBrush(None::<&CompositionBrush>)?;
             }
             f.SetIsVisible(live)?;
         }
@@ -357,6 +369,7 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
+        let Some(shadow) = &s.shadow else { return Ok(()) };
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -371,7 +384,7 @@ impl Glass {
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
 
-        self.shadow.SetBrush(&s.shadow)?;
+        self.shadow.SetBrush(shadow)?;
         let r = s.shadow_reach;
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.08).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
