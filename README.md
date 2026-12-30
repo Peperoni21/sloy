@@ -31,7 +31,13 @@
 
 ## All features
 
+Select a screenshot to view it at full size. The examples use sample data.
+
 ### Apps and windows
+
+<p align="center">
+  <a href="docs/images/features/switcher.webp"><img src="docs/images/features/switcher.webp" width="100%" alt="Alt+Tab with three numbered window previews above the Layers taskbar"></a>
+</p>
 
 | Action | How it works |
 | --- | --- |
@@ -40,7 +46,32 @@
 | **Switch windows** | Press <kbd>Alt</kbd> + <kbd>Tab</kbd>, then type to filter. Press a number to jump to a window or <kbd>Delete</kbd> to close it. |
 | **Restore a workspace** | Save a layout in **Settings → Controls → Workspaces**. Reopen it from Start to launch missing apps and put windows back in place. Optional shortcuts use <kbd>Alt</kbd> + <kbd>1</kbd> through <kbd>9</kbd>. |
 
+<details>
+<summary><strong>See Start, search, window previews and workspaces</strong></summary>
+
+<p align="center">
+  <a href="docs/images/features/start.webp"><img src="docs/images/features/start.webp" width="40%" alt="Pinned apps and recently opened files in Start"></a>
+  <a href="docs/images/features/search.webp"><img src="docs/images/features/search.webp" width="58%" alt="Notepad search result with options to open, pin or run as administrator"></a>
+</p>
+
+<p align="center">
+  <a href="docs/images/features/window-preview.webp"><img src="docs/images/features/window-preview.webp" width="59%" alt="A preview of Quick settings above its taskbar icon"></a>
+  <a href="docs/images/features/settings-spaces.webp"><img src="docs/images/features/settings-spaces.webp" width="39%" alt="Saving a window layout and enabling workspace shortcuts"></a>
+</p>
+
+</details>
+
 ### Music, planning and clipboard
+
+<table>
+  <tr>
+    <td width="44%" align="center" valign="middle"><a href="docs/images/features/home.webp"><img src="docs/images/features/home.webp" width="100%" alt="Today with music, focus presets, tasks and a calendar of upcoming events"></a></td>
+    <td width="56%" align="center" valign="middle">
+      <a href="docs/images/features/player.webp"><img src="docs/images/features/player.webp" width="100%" alt="Mini player with album art, playback controls and volume"></a><br>
+      <a href="docs/images/features/clips-pictures.webp"><img src="docs/images/features/clips-pictures.webp" width="100%" alt="Clipboard history filtered to pictures and screenshots"></a>
+    </td>
+  </tr>
+</table>
 
 | Action | How it works |
 | --- | --- |
@@ -50,7 +81,29 @@
 | **Reuse a clipping** | Press <kbd>Win</kbd> + <kbd>V</kbd> to search text, links, colours, files and pictures. Press <kbd>Enter</kbd> to paste, <kbd>Ctrl</kbd> + <kbd>P</kbd> to keep an item or <kbd>Ctrl</kbd> + <kbd>Tab</kbd> to filter by type. |
 | **Share a screenshot** | Drag it from the bar into a chat or folder. Hover to preview and annotate it, or find it later in clipboard history. |
 
+<details>
+<summary><strong>See taskbar alerts, clipboard history and screenshot tools</strong></summary>
+
+<p align="center">
+  <a href="docs/images/features/pill-timer.webp"><img src="docs/images/features/pill-timer.webp" width="31%" alt="Focus countdown with a pause button"></a>
+  <a href="docs/images/features/pill-next.webp"><img src="docs/images/features/pill-next.webp" width="34%" alt="Upcoming design review in the taskbar"></a>
+  <a href="docs/images/features/pill-volume.webp"><img src="docs/images/features/pill-volume.webp" width="32%" alt="Volume indicator at 62 percent"></a>
+</p>
+
+<p align="center">
+  <a href="docs/images/features/clips.webp"><img src="docs/images/features/clips.webp" width="51%" alt="Clipboard with pinned text and a selected link ready to paste"></a>
+  <a href="docs/images/features/shot.webp"><img src="docs/images/features/shot.webp" width="47%" alt="Screenshot preview with controls for drawing, opening, pinning and deleting"></a>
+</p>
+
+</details>
+
 ### Quick settings and widgets
+
+<p align="center">
+  <a href="docs/images/features/quick.webp"><img src="docs/images/features/quick.webp" width="32%" alt="Quick settings with Wi-Fi, Bluetooth, brightness, volume and four actions"></a>
+  <a href="docs/images/features/mixer.webp"><img src="docs/images/features/mixer.webp" width="32%" alt="Volume mixer with separate sliders for Explorer and Notepad"></a>
+  <a href="docs/images/features/widget-ai.webp"><img src="docs/images/features/widget-ai.webp" width="33%" alt="Sample Claude and Codex session and weekly limits with reset times"></a>
+</p>
 
 | Action | How it works |
 | --- | --- |
@@ -60,9 +113,32 @@
 | **Check your desktop** | Add weather, wallpaper, screen time, GitHub activity, CPU, memory, disk and network widgets. Middle-drag a detachable panel to keep it open. Hold <kbd>Shift</kbd> as you release to place it behind your apps. |
 | **Track AI usage** | See usage and reset times for Codex, Claude Code, T3 Code or a [custom data source](docs/USER-GUIDE.md#limits-from-anywhere). Optional T3 Code notifications open the thread that needs your attention. |
 
+<details>
+<summary><strong>See the Quick settings editor, connections, tray and desktop widgets</strong></summary>
+
+<p align="center">
+  <a href="docs/images/features/settings-quickactions.webp"><img src="docs/images/features/settings-quickactions.webp" width="100%" alt="Quick actions editor with controls for each display and a live menu preview"></a>
+</p>
+
+<p align="center">
+  <a href="docs/images/features/connections.webp"><img src="docs/images/features/connections.webp" width="42%" alt="Internet and Bluetooth controls"></a>
+  <a href="docs/images/features/tray-pins.webp"><img src="docs/images/features/tray-pins.webp" width="56%" alt="Choosing which tray icons appear on the bar"></a>
+</p>
+
+<p align="center">
+  <a href="docs/images/features/weather.webp"><img src="docs/images/features/weather.webp" width="19%" alt="Current weather and a five-day forecast for Kraków"></a>
+  <a href="docs/images/features/widget-cpu.webp"><img src="docs/images/features/widget-cpu.webp" width="19%" alt="Processor load and the apps using the most CPU"></a>
+  <a href="docs/images/features/widget-github.webp"><img src="docs/images/features/widget-github.webp" width="32%" alt="GitHub contribution history with daily and weekly totals"></a>
+  <a href="docs/images/features/widget-network.webp"><img src="docs/images/features/widget-network.webp" width="26%" alt="Network activity chart with download and upload speeds"></a>
+</p>
+
+</details>
+
 ### Appearance and performance
 
-![The Liquid Glass editor, mini player and Quick Settings side by side](docs/images/layers-desktop.jpg)
+<p align="center">
+  <a href="docs/images/features/desktop.webp"><img src="docs/images/features/desktop.webp" width="100%" alt="Liquid Glass appearance editor with the mini player and Quick settings side by side"></a>
+</p>
 
 - **Per-display layouts** — Adjust width, height, spacing, top or bottom placement, auto-hide, floating panels and which open apps appear on each screen. Drag capsules into position, hide individual controls or keep just the icons.
 - **Liquid Glass** — Pick a light, dark or automatic theme. Tune tint, blur, refraction, colour fringing and spring motion. Choose the Layers or Prism Start icon and preview the player and Quick settings side by side.
@@ -70,6 +146,21 @@
 - **Setup and accessibility** — Use English, Polish or Russian. Search settings with <kbd>Ctrl</kbd> + <kbd>F</kbd>, pin the window and choose which shortcuts Windows keeps. Layers supports keyboard navigation, screen readers and Windows reduced motion.
 - **Updates and recovery** — Check for updates in **Settings → About** or enable automatic installation. Restore the Windows taskbar with `layers.exe --restore`.
 - **Extensions and rendering** — Install [mods](#mods) or render a [virtual desktop](docs/HEADLESS.md) to PNG frames with `--headless`. The [sample scene](examples/scene.json) uses simulated apps and widgets.
+
+<details>
+<summary><strong>See bar sizing, performance modes, displays and Windows integration</strong></summary>
+
+<p align="center">
+  <a href="docs/images/features/settings-bar.webp"><img src="docs/images/features/settings-bar.webp" width="49%" alt="Bar position, width, height and icon size for each display"></a>
+  <a href="docs/images/features/settings-resources.webp"><img src="docs/images/features/settings-resources.webp" width="49%" alt="Quality, Balanced, Performance and Super performance rendering modes"></a>
+</p>
+
+<p align="center">
+  <a href="docs/images/features/settings-displays.webp"><img src="docs/images/features/settings-displays.webp" width="49%" alt="Selecting the displays that show Layers and filtering open apps by screen"></a>
+  <a href="docs/images/features/welcome-windows.webp"><img src="docs/images/features/welcome-windows.webp" width="49%" alt="Setup options for the taskbar, Windows key, Alt+Tab and launch at startup"></a>
+</p>
+
+</details>
 
 [Keyboard shortcuts](docs/USER-GUIDE.md#what-it-does) · [Privacy and local data](docs/USER-GUIDE.md#privacy) · [Known limits](docs/USER-GUIDE.md#known-limits)
 
