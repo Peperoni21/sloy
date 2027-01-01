@@ -161,10 +161,14 @@ impl Wave {
     }
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return BAR.iter().zip(levels).try_for_each(|(n, v)| put(&self.props, n, v.clamp(0., 1.)));
+        }
         let c = self.props.Compositor()?;
+        let curve = c.CreateCubicBezierEasingFunction(v2(0.18, 0.44), v2(0.35, 1.))?;
         for (n, v) in BAR.iter().zip(levels) {
             let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &curve)?;
             a.SetDuration(span(time))?;
             self.props.StartAnimation(n, &a)?;
         }
@@ -300,10 +304,13 @@ impl Lens {
     }
     /// 1 while the pointer is over the bar, 0 otherwise.
     pub fn strength(&self, k: f32, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return put(&self.props, h!("k"), k);
+        }
         let c = self.props.Compositor()?;
         let a = c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(1.0, k)?;
-        a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+        a.InsertKeyFrameWithEasingFunction(1.0, k, &crate::glass::ease(&c)?)?;
+        a.SetDuration(span(if k > 0. { time.mul_f32(0.73) } else { time }))?;
         self.props.StartAnimation(h!("k"), &a)
     }
 }

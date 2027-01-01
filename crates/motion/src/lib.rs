@@ -51,8 +51,14 @@ impl Spring {
 
     /// Time until the envelope is within `eps` of the travelled distance.
     pub fn settle(&self, eps: f32) -> f32 {
+        let exponent = -eps.ln();
+        if (self.zeta - 1.).abs() < 1e-3 {
+            // Critical damping has a polynomial tail, (1 + omega*t) exp(-omega*t)
+            // from rest. Include headroom for incoming velocity on reversals.
+            return (exponent + (2. * (1. + exponent)).ln()) / self.omega;
+        }
         let decay = if self.zeta <= 1.0 { self.zeta * self.omega } else { self.omega * (self.zeta - (self.zeta * self.zeta - 1.0).sqrt()) };
-        -eps.ln() / decay
+        exponent / decay
     }
 
     pub fn overshoot(&self) -> f32 {
@@ -201,7 +207,7 @@ impl Animated {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, tween: None, ..*self };
     }
     pub fn smooth_to(&mut self, now: Instant, target: f32, tween: Tween) {
-        *self = Self { from: self.value(now), target, start: now, instant: tween.duration.is_zero(), tween: Some(tween), brake: 0., rebound: 0., ..*self };
+        self.flow_to(now, target, tween, 0.);
     }
     /// Match the outgoing velocity and let its contribution vanish with
     /// zero slope and curvature. All axes brake together, within 5 pixels.
@@ -256,13 +262,14 @@ pub fn liquid_spring(t: f32, stretch: f32) -> (f32, f32) {
 }
 
 /// Elastic strain of the rim, measured separately from the page's travel.
-/// A new impulse inherits the current displacement, even on a quick reversal.
+/// A new impulse inherits position and velocity, even on a quick reversal.
 #[derive(Clone, Copy, Debug)]
 pub struct GlassInertia {
     start: Instant,
     end: Instant,
     duration: Duration,
     from: f32,
+    velocity: f32,
     amplitude: f32,
 }
 
@@ -270,12 +277,12 @@ impl GlassInertia {
     const END: f32 = 1.65;
 
     pub fn begin(previous: Option<Self>, start: Instant, duration: Duration, amplitude: f32) -> Option<Self> {
-        let from = previous.map_or(0., |p| p.sample(start));
-        if duration.is_zero() || amplitude == 0. && from.abs() < 0.001 {
+        let (from, velocity) = previous.map_or((0., 0.), |p| p.state(start));
+        if duration.is_zero() || amplitude == 0. && from.abs() < 0.001 && velocity.abs() < 0.01 {
             return None;
         }
         let end = start + duration.mul_f32(if amplitude == 0. { 0.36 } else { Self::END });
-        Some(Self { start, end, duration, from, amplitude })
+        Some(Self { start, end, duration, from, velocity, amplitude })
     }
 
     pub fn moving(self, now: Instant) -> bool {
@@ -283,31 +290,43 @@ impl GlassInertia {
     }
 
     pub fn sample(self, now: Instant) -> f32 {
+        self.state(now).0
+    }
+
+    fn state(self, now: Instant) -> (f32, f32) {
         if !self.moving(now) {
-            return 0.;
+            return (0., 0.);
         }
-        let t = now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32();
-        self.from * (1. - ease(t / 0.36)) + self.amplitude * Self::strain(t)
+        let duration = self.duration.as_secs_f32();
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / duration;
+        // Blend the inherited tangent out before maximum compression.
+        // A shorter carry on fast reversals keeps the contour close to the clip.
+        let carry = (0.36 * duration).min(4. / self.velocity.abs().max(1.));
+        let u = (t * duration / carry).min(1.);
+        let left = 1. - u;
+        let (p, v) = Self::segment(t, self.from, self.amplitude);
+        (p + self.velocity * carry * u * left.powi(3), v / duration + self.velocity * left.powi(2) * (1. - 4. * u))
     }
 
     /// Compress under acceleration, extend as the page brakes, then relax
     /// through a single small counter-movement. Each turn has zero velocity.
     pub fn strain(t: f32) -> f32 {
-        if t < 0.36 {
-            -0.85 * ease(t / 0.36)
-        } else if t < 0.96 {
-            -0.85 + 1.70 * ease((t - 0.36) / 0.60)
-        } else if t < 1.29 {
-            0.85 - 1.07 * ease((t - 0.96) / 0.33)
-        } else {
-            -0.22 * (1. - ease((t - 1.29) / (Self::END - 1.29)))
-        }
+        Self::segment(t, 0., 1.).0
     }
-}
 
-fn ease(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
+    fn segment(t: f32, from: f32, a: f32) -> (f32, f32) {
+        let (start, span, x, y) = if t < 0.36 {
+            (0., 0.36, from, -0.85 * a)
+        } else if t < 0.96 {
+            (0.36, 0.60, -0.85 * a, 0.85 * a)
+        } else if t < 1.29 {
+            (0.96, 0.33, 0.85 * a, -0.22 * a)
+        } else {
+            (1.29, Self::END - 1.29, -0.22 * a, 0.)
+        };
+        let u = ((t - start) / span).clamp(0., 1.);
+        (x + (y - x) * u * u * (3. - 2. * u), (y - x) * 6. * u * (1. - u) / span)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -358,42 +377,51 @@ impl Motion {
     }
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(20., 0.83)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
-        self.spring(19.0, 1.0)
+        self.spring(27., 1.)
     }
     /// A quick response to the click, then a long, gentle arrival.
     pub fn music_open(&self) -> Tween {
-        Tween { duration: self.time(310.0), x1: 0.18, x2: 0.24 }
+        Tween { duration: self.time(290.), x1: 0.17, x2: 0.29 }
     }
     pub fn music_slide(&self) -> Tween {
-        Tween { duration: self.time(195.0), x1: 0.50, x2: 0.55 }
+        Tween { duration: self.time(182.), x1: 0.50, x2: 0.55 }
     }
     /// Begin narrowing during the last few pixels of the descent.
     pub fn music_narrow_at(&self) -> Duration {
         self.music_slide().narrow_at()
     }
     pub fn music_narrow(&self) -> Tween {
-        Tween { duration: self.time(195.0), x1: 0.28, x2: 0.32 }
+        Tween { duration: self.time(172.), x1: 0.23, x2: 0.36 }
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
-        self.spring(22.0, 0.82)
+        self.spring(31., 0.87)
     }
     pub fn content_in(&self) -> Duration {
-        self.time(150.0)
+        self.time(138.)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(80.0)
+        self.time(90.)
     }
     pub fn popover(&self) -> Duration {
-        self.time(140.0)
+        self.time(155.)
+    }
+    pub fn intro(&self) -> Tween {
+        Tween { duration: self.time(490.), x1: 0.18, x2: 0.36 }
+    }
+    pub fn level(&self, stopping: bool) -> Duration {
+        self.time(if stopping { 190. } else { 54. })
+    }
+    pub fn reflection(&self, starting: bool) -> Duration {
+        self.time(if starting { 105. } else { 195. })
     }
     /// A drop stretches out of the bar quickly and eases back into it on close.
     pub fn unfold(&self) -> Tween {
-        Tween { duration: self.time(240.0), x1: 0.20, x2: 0.28 }
+        Tween { duration: self.time(225.), x1: 0.16, x2: 0.30 }
     }
     /// Rim travel in DIPs. A lift off the bar has less momentum than an opening.
     pub fn glass_pull(&self, growth: f32, lift: f32) -> f32 {
@@ -405,55 +433,57 @@ impl Motion {
         ((growth * 0.015).max((lift * 0.075).min(2.4)) * 1.15).clamp(0., 5.2)
     }
     pub fn fold(&self) -> Tween {
-        Tween { duration: self.time(175.0), x1: 0.30, x2: 0.42 }
+        Tween { duration: self.time(155.), x1: 0.27, x2: 0.46 }
     }
     pub fn rejoin(&self) -> Tween {
-        Tween { duration: self.time(240.), x1: 0.29, x2: 0.34 }
+        Tween { duration: self.time(224.), x1: 0.20, x2: 0.32 }
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+        self.spring(26. + 7. * near, 0.88 - 0.17 * near)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
-        self.spring(24.0, 1.0)
+        self.spring(31., 1.)
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
-        self.time((far / 8.0).clamp(0.0, 120.0))
+        // The leading edge moves quickly across nearby items. Compress the
+        // spacing at the far end without starting a whole wide monitor at once.
+        self.time(96. * (1. - (-far.max(0.) / 680.).exp()))
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
-        self.spring(25.0, 0.42)
+        self.spring(33., 0.66)
     }
     /// What hangs on the pointer swings back.
     pub fn swing(&self) -> Option<Spring> {
-        self.spring(13.0, 0.5)
+        self.spring(18., 0.68)
     }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(520.0)
+            self.time(425.)
         }
     }
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
-        self.time(420.0)
+        self.time(330.)
     }
     /// A picture on its way across the screen; not at all for those who like it calm.
     pub fn flight(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(560.0)
+            self.time(465.)
         }
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
-        self.spring(32.0, 1.0)
+        self.spring(54., 1.)
     }
 }
 
@@ -511,6 +541,46 @@ impl Pressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_precedes_selection_and_panel_travel() {
+        let m = Motion::default();
+        let position = |spring: Option<Spring>, t| spring.unwrap().sample(0., 0., 1., t).0;
+        assert!(position(m.feedback(), 1. / 60.) > 0.20);
+        assert!(position(m.feedback(), 0.080) > 0.9);
+        assert!(position(m.follow(), 0.120) > 0.9);
+        assert!(position(m.panel(), 0.120) < position(m.follow(), 0.120));
+        assert!(m.bounce().unwrap().overshoot() < 0.08);
+        assert!(m.emerge(1.).unwrap().overshoot() < 0.07);
+        assert!(m.wave(1000.) < Duration::from_millis(100));
+        assert!(m.wave(1400.) > m.wave(1000.));
+    }
+
+    #[test]
+    fn reversing_a_plain_tween_and_the_rim_keeps_both_velocities() {
+        let start = Instant::now();
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Motion::default() };
+            let travel = m.unfold().duration;
+            let p = GlassInertia::begin(None, start, travel, m.glass_pull(500., 0.)).unwrap();
+            for percent in [15, 58, 112] {
+                let cut = start + travel * percent / 100;
+                let step = Duration::from_micros(50);
+                let next = GlassInertia::begin(Some(p), cut, m.fold().duration, 0.).unwrap();
+                let before = (p.sample(cut) - p.sample(cut - step)) / step.as_secs_f32();
+                let after = (next.sample(cut + step) - next.sample(cut)) / step.as_secs_f32();
+                assert!((before - after).abs() < 1., "{speed:?} {percent}%: {before} -> {after}");
+                assert_eq!(next.sample(cut + travel), 0.);
+            }
+            let mut width = Animated::new(44.);
+            width.smooth_to(start, 440., m.unfold());
+            let cut = start + travel / 4;
+            let state = width.at(cut);
+            width.smooth_to(cut, 44., m.fold());
+            assert_eq!(width.at(cut), state);
+            assert_eq!(width.at(width.end()), (44., 0.));
+        }
+    }
 
     #[test]
     fn glass_lands_softly_then_returns_to_rest_at_any_frame_rate() {
@@ -796,6 +866,8 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.intro().duration.is_zero() && m.reflection(false).is_zero() && m.level(true).is_zero());
+        assert!(m.bloom().is_zero() && m.flight().is_zero() && m.popover().is_zero());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
@@ -807,6 +879,16 @@ mod tests {
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+    }
+
+    #[test]
+    fn calm_panel_lands_within_half_a_pixel_over_a_thousand_pixels() {
+        let m = Motion { style: Style::Calm, ..Motion::default() };
+        for s in [m.panel(), m.retreat(), m.follow()].into_iter().flatten() {
+            let t = s.settle(0.0005);
+            let last = s.sample(0., 1000. * s.omega * -0.5, 1000., t).0;
+            assert!((1000. - last).abs() <= 0.5, "jump of {} pixels at {t}s", 1000. - last);
+        }
     }
 
     #[test]

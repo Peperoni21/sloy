@@ -49,7 +49,7 @@ fn calendar_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
+    if h.media && (st.track.is_some() || !st.players.is_empty()) {
         y += MEDIA_HEIGHT + 10.0;
     }
     if h.timer {
@@ -110,14 +110,16 @@ pub fn draw(ui: &mut Ui) {
 
     let min_calendar = if h.calendar { 104. + 28. * weeks(st) as f32 } else { 0. };
     let other = if h.timer { 62. } else { 0. } + if tab(st).is_some() { 152. } else { 0. };
-    let player = h.media && st.track.is_some();
+    let player = h.media && (st.track.is_some() || !st.players.is_empty());
     // On a very short desktop the month can use the space of the lists.
     // "Week" brings them back without changing the selected day.
     if h.calendar && (st.month || st.calendar_page.is_some()) && a.h < min_calendar + other + if player { 62. } else { 0. } {
         return calendar(ui, a);
     }
     if player && a.h >= other + 62. + if h.calendar { 40. } else { 0. } {
-        if a.h < MEDIA_HEIGHT + 10. + other + min_calendar {
+        if st.track.is_none() {
+            ui.button(a.cut_top(52.), Some(g::CAST), tr("Choose player"), Kind::Normal, Act::Open(What::MediaSources));
+        } else if a.h < MEDIA_HEIGHT + 10. + other + min_calendar {
             compact_media(ui, a.cut_top(52.));
         } else {
             media(ui, a.cut_top(MEDIA_HEIGHT), false);
@@ -213,6 +215,9 @@ fn compact_media(ui: &mut Ui, r: Rect) {
     ui.card(r);
     let mut a = r.inset(8., 4.);
     let keys = a.cut_right(126.);
+    if t.sources > 1 || ui.st.selection != Default::default() || t.title == t.app {
+        ui.icon_button(a.cut_right(34.).center(32., 32.), g::CAST, tr("Choose player"), Act::Open(What::MediaSources));
+    }
     let cover = a.cut_left(42.).center(36., 36.);
     if let Some((_, image, _)) = &ui.st.cover {
         ui.p.image(image, cover, 9., 1.);
@@ -222,10 +227,9 @@ fn compact_media(ui: &mut Ui, r: Rect) {
     a.cut_left(8.);
     ui.text(&t.title, a.cut_top(23.), 13.5, 600, ui.c.text);
     ui.text(&t.artist, a, 12., 400, ui.c.dim);
-    let open = rect(r.x, r.y, keys.x - r.x, r.h);
+    let open = rect(r.x, r.y, a.right() - r.x, r.h);
     ui.spot(open, tr("Mini player"), 12., Act::Open(What::Player)).tip = Some(format!("{} · {}", tr("Mini player"), t.title));
-    use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    track_keys(ui, keys, t);
 }
 
 pub fn player(ui: &mut Ui) {
@@ -236,6 +240,7 @@ pub fn player(ui: &mut Ui) {
         if !ui.st.flat() {
             ui.p.glow(area.inset(28.0, 8.0), ui.c.accent.alpha(0.17));
         }
+        ui.button(rect(area.cx() - 95., area.bottom() - 53., 190., 36.), Some(g::CAST), tr("Choose player"), Kind::Normal, Act::Open(What::MediaSources));
         ui.empty(area, g::PLAY, tr("Nothing is playing"), tr("Play music in any app to see it here."));
         ui.icon_button(rect(area.right() - 52.0, 16.0, 34.0, 34.0), g::CLOSE, tr("Close"), if ui.st.side_by_side && !ui.pinned { Act::SideBySide } else { Act::Close });
         if ui.st.mods.music() {
@@ -246,7 +251,6 @@ pub fn player(ui: &mut Ui) {
 
 fn media(ui: &mut Ui, r: Rect, standalone: bool) {
     use smooth_core::color::Color;
-    use smooth_platform::media::Cmd;
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
@@ -285,8 +289,8 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         super::bar::music_button(ui, top.cut_right(36.0).center(34.0, 34.0));
         top.cut_right(4.0);
     }
-    if !standalone && t.sources > 1 {
-        ui.icon_button(top.cut_right(32.0).center(32.0, 32.0), g::CAST, tr("Another player"), Act::Media(Cmd::Other)).tip = Some(tr("Another player").into());
+    if !standalone && (t.sources > 1 || st.selection != Default::default() || t.title == t.app) {
+        ui.icon_button(top.cut_right(32.0).center(32.0, 32.0), g::CAST, tr("Choose player"), Act::Open(What::MediaSources)).tip = Some(tr("Choose player").into());
     }
     let title = top.cut_top(if standalone { 34.0 } else { 24.0 });
     let font = if standalone { 18.0 } else { 16.0 };
@@ -306,7 +310,7 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         ui.text(&countdown(now as i64), times.cut_left(width), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), times.cut_right(width), 11.5, 400, c.dim);
         if t.can_seek {
-            ui.slider(line, v, tr("Position"), Slide::Seek);
+            ui.slider(line, v, tr("Position"), Slide::Seek(st.media_target));
         } else {
             line = line.center(line.w, 4.0);
             ui.p.fill(line, 2.0, c.track);
@@ -314,8 +318,8 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         }
     }
     if standalone {
-        if t.sources > 1 {
-            ui.icon_button(keys.cut_left(34.0).center(32.0, 32.0), g::CAST, tr("Another player"), Act::Media(Cmd::Other)).tip = Some(tr("Another player").into());
+        if t.sources > 1 || st.selection != Default::default() || t.title == t.app {
+            ui.icon_button(keys.cut_left(34.0).center(32.0, 32.0), g::CAST, tr("Choose player"), Act::Open(What::MediaSources)).tip = Some(tr("Choose player").into());
         }
         let down = if st.bar_on(ui.ctx.monitor).edge == smooth_core::config::Edge::Top { g::UP } else { g::DOWN };
         let close = if st.side_by_side && !ui.pinned { Act::SideBySide } else { Act::Close };
@@ -326,7 +330,7 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         let mut volume = if standalone { a } else { keys.cut_right((keys.w - 108.).min(126.)) };
         let (level, muted, mute, slide, name) = match st.player_session() {
             Some(s) => (s.volume, s.muted, Act::MuteApp(s.exe.clone(), !s.muted), Slide::App(s.exe.clone()), st.app_name(&t.app)),
-            None => (st.sound.volume, st.sound.muted, Act::Mute, Slide::PlayerVolume, tr("Volume").to_owned()),
+            None => (st.sound.volume, st.sound.muted, Act::Mute, Slide::PlayerVolume, tr("System volume").to_owned()),
         };
         let icon = super::bar::level_glyph(level, muted);
         let label = if muted { tr("Unmute") } else { tr("Mute") };
@@ -339,7 +343,20 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
             keys.cut_right(4.);
         }
     }
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    track_keys(ui, keys, t);
+}
+
+pub(super) fn track_keys(ui: &mut Ui, keys: Rect, t: &smooth_platform::media::Track) {
+    use smooth_platform::media::{Button, Cmd};
+    let action = |b| Cmd::Press(ui.st.media_target, b);
+    transport_keys(
+        ui,
+        keys,
+        t.playing,
+        t.can_prev.then_some(action(Button::Previous)),
+        ui.st.player_can_toggle().then_some(action(if t.playing { Button::Pause } else { Button::Play })),
+        t.can_next.then_some(action(Button::Next)),
+    );
 }
 
 pub(super) fn transport_keys(

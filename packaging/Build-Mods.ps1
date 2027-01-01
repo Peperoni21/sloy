@@ -18,13 +18,14 @@ try {
     if (Test-Path -LiteralPath 'target/release/WebView2Loader.dll') { Copy-Item -LiteralPath 'target/release/WebView2Loader.dll' -Destination $Dest }
     & ./packaging/Stage-Mods.ps1 -Profile release -Destination $Dest
     New-Item -ItemType Directory -Path "$Dest/docs" | Out-Null
-    Copy-Item -LiteralPath 'docs/README.ru.md','docs/MODS.md','docs/MODS-PLAN.md','docs/smooth-mod.d.ts','docs/RELEASE-1.0.md','docs/LIQUID-GLASS.md','docs/PERFORMANCE.md','docs/USER-GUIDE.md','docs/MENU.ru.md','docs/HEADLESS.md' -Destination "$Dest/docs"
+    Copy-Item -LiteralPath 'docs/README.ru.md','docs/MODS.en.md','docs/MODS.md','docs/MODS-PLAN.md','docs/smooth-mod.d.ts','docs/RELEASE-1.0.md','docs/LIQUID-GLASS.md','docs/PERFORMANCE.md','docs/USER-GUIDE.md','docs/MENU.ru.md','docs/HEADLESS.md' -Destination "$Dest/docs"
     New-Item -ItemType Directory -Path "$Dest/docs/images" | Out-Null
+    Copy-Item -LiteralPath 'docs/images/features','docs/images/1.7' -Destination "$Dest/docs/images" -Recurse
     Copy-Item -LiteralPath 'crates/shell/res/start-prism.png' -Destination "$Dest/docs/images"
     Copy-Item -LiteralPath 'docs/START-PRISM.md','docs/graphics-methods.csv','docs/graphics-motion.csv','docs/graphics-idle.csv','docs/graphics-sources.csv','docs/graphics-timestamps.csv' -Destination "$Dest/docs"
     Copy-Item -LiteralPath 'docs/images/layers-demo.gif','docs/images/download.png','docs/images/download-en.png','docs/images/guide-en.png','docs/images/api.png','docs/images/api-en.png','docs/images/examples.png','docs/images/deepl.png' -Destination "$Dest/docs/images"
     Copy-Item -LiteralPath 'docs/images/layers-desktop.jpg','docs/images/resources-settings.png','docs/images/resources-welcome.png' -Destination "$Dest/docs/images"
-    foreach ($Example in 'counter','web-example','window-tools') {
+    foreach ($Example in 'counter','web-example','window-tools','stopwatch') {
         $Folder=Join-Path $Dest "examples/mods/$Example"
         New-Item -ItemType Directory -Path $Folder | Out-Null
         $Files=@('main.js','mod.toml')
@@ -34,7 +35,7 @@ try {
     Copy-Item -LiteralPath 'examples/scene.json' -Destination "$Dest/examples"
     # Keep profiles, build trees, credentials, binaries and non-distributed mods out of source.zip.
     $Top=@('Cargo.lock','Cargo.toml','LICENSE','AGENTS.md','README.md','CONTRIBUTING.md','CHANGELOG.md','YANDEX-MUSIC.md','LIQUID-GLASS.md','rustfmt.toml','.gitattributes','.gitignore')
-    $Dirs=@('.github/workflows','crates','docs','film/src','film/win','packaging','mods/focus','mods/yandex-music','mods/deepl','tools/deepl','examples/mods/counter','examples/mods/web-example','examples/mods/window-tools')
+    $Dirs=@('.github/workflows','crates','docs','film/src','film/win','packaging','mods/focus','mods/yandex-music','mods/layers-spotify','mods/deepl','tools/deepl','examples/mods/counter','examples/mods/web-example','examples/mods/window-tools','examples/mods/stopwatch')
     $Archive=[IO.Compression.ZipFile]::Open("$Dest/source.zip",[IO.Compression.ZipArchiveMode]::Create)
     try {
         $Sources=@(Get-Item -Force -LiteralPath $Top)

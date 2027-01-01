@@ -4,6 +4,7 @@ mod extensions;
 pub mod fold;
 mod live;
 pub mod reflection;
+pub mod spotify;
 use crate::app::{App, Tick};
 use crate::state::{SetupStep, What};
 use crate::{surface, views, win};
@@ -64,6 +65,15 @@ pub enum Command {
     Back,
     Forward,
     Reload,
+    Browser,
+    Previous,
+    Toggle,
+    Next,
+    Like,
+    Louder,
+    Quieter,
+    Rewind,
+    Ahead,
 }
 
 impl App {
@@ -85,6 +95,10 @@ impl App {
 
     pub fn prepare_music(&mut self) {
         if !self.st.mods.music() {
+            return;
+        }
+        if self.st.mods.spotify() {
+            self.prepare_spotify();
             return;
         }
         self.cancel(Tick::MusicPrime);
@@ -185,6 +199,10 @@ impl App {
     }
 
     pub fn music_command(&mut self, command: Command) {
+        if self.st.mods.spotify() {
+            self.spotify_command(command);
+            return;
+        }
         if self.st.music_failed {
             self.prepare_music();
             self.dirty |= views::topic::VIEW;
@@ -196,6 +214,10 @@ impl App {
     }
 
     pub fn sync_music(&mut self) {
+        if self.st.mods.spotify() {
+            self.sync_spotify();
+            return;
+        }
         if self.music_fold.is_some() {
             return;
         }
@@ -273,7 +295,7 @@ impl App {
     }
 
     pub fn music_changed(&mut self) {
-        if !self.st.mods.music() {
+        if !self.st.mods.enabled(crate::mods::package::MUSIC) {
             return;
         }
         self.st.music_failed = self.music.0.as_ref().is_none_or(|p| p.phase.get() == Phase::Failed);
@@ -306,6 +328,10 @@ struct Player {
 }
 
 impl Music {
+    #[cfg(test)]
+    pub(crate) fn test_has_web(&self) -> bool {
+        self.0.is_some()
+    }
     fn release_if_idle(&mut self, now: Instant, game: Option<u32>, busy: bool, still_running: impl FnOnce(u32) -> bool) {
         let Some(p) = &self.0 else { return };
         if game.is_none() && !busy && p.prime.get().is_none() && p.placed.get().is_none() && p.unopened_until.get().is_some_and(|t| now >= t) && p.paused() {
@@ -561,6 +587,7 @@ impl Player {
                     }
                 }
                 Command::Reload => web.Reload()?,
+                _ => return Ok(()),
             }
         }
         Ok(())
@@ -947,6 +974,34 @@ mod tests {
         press(&mut app, tr("Startup sounds"))?;
         assert!(!app.st.cfg.general.startup_sound);
         press(&mut app, tr("Continue"))?;
+        assert_eq!(app.panel(), Some(&What::Welcome(SetupStep::Guide)));
+        use crate::state::{Act, Gesture};
+        use crate::win::{Button, Ev};
+        for (gesture, button, dx) in [(Gesture::Move, Button::Middle, 52), (Gesture::Quick, Button::Left, 0), (Gesture::Quick, Button::Right, 0), (Gesture::Today, Button::Left, 0)] {
+            draw(&mut app)?;
+            let screen = app.screen(app.st.monitor).unwrap();
+            let page = &screen.surface(Slot::Sheet).unwrap().page;
+            let (_, r) = page
+                .order()
+                .iter()
+                .filter_map(|&p| screen.spot(Slot::Sheet, p))
+                .find(|(s, _)| match s.act {
+                    Act::DragPracticeWidget { .. } => gesture == Gesture::Move,
+                    Act::Practice(g) => g == gesture,
+                    _ => false,
+                })
+                .unwrap();
+            let (h, x, y) = (screen.input, (r.cx() * screen.scale) as i32, (r.cy() * screen.scale) as i32);
+            app.input(Ev::Press(h, button, x, y));
+            app.input(Ev::Release(h, button, x + dx, y));
+        }
+        assert_eq!(app.st.practice.done, [true; 4]);
+        assert!(app.st.practice.offset.0 > 0.);
+        press(&mut app, tr("Start over"))?;
+        assert_eq!(app.st.practice.done, [false; 4]);
+        press(&mut app, tr("Continue"))?;
+        assert_eq!(app.panel(), Some(&What::Welcome(SetupStep::Resources)));
+        press(&mut app, tr("Continue"))?;
         press(&mut app, tr("Live"))?;
         assert_eq!(app.st.cfg.look.glass, Glass::Live);
         press(&mut app, "Liquid Glass")?;
@@ -973,13 +1028,16 @@ mod tests {
         assert_eq!(app.st.cfg.bar.height, 34.);
         assert_eq!(app.st.cfg.look.theme, Theme::Light);
         assert_eq!(app.st.cfg.bar.edge, Edge::Top);
-        press(&mut app, tr("Continue"))?;
+        press(&mut app, tr("Resources"))?;
         press(&mut app, tr("Performance mode"))?;
         assert_eq!(app.st.glass_rate(app.st.monitor), app.st.requested_glass_rate(app.st.monitor).min(60.));
-        press(&mut app, tr("Continue"))?;
-        press(&mut app, tr("Yandex Music in the pill"))?;
+        press(&mut app, tr("Music"))?;
+        press(&mut app, "Spotify")?;
+        assert!(app.st.mods.spotify() && !app.st.mods.enabled(crate::mods::package::MUSIC));
+        assert!(app.spotify.pid().is_none());
+        press(&mut app, tr("System player"))?;
         assert!(!app.st.mods.music());
-        press(&mut app, tr("Yandex Music in the pill"))?;
+        press(&mut app, tr("Yandex Music"))?;
         assert!(app.st.mods.music());
         press(&mut app, tr("Load on hover"))?;
         assert!(!app.st.mods.music_option("preload"));

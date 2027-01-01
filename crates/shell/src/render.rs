@@ -83,10 +83,10 @@ pub fn run(headless: bool, args: &[String]) -> Result<()> {
         if matches!(name, "welcome" | "welcome0") {
             st.cfg.general.startup_sound = false;
         }
-        if matches!(name, "settings-mods" | "welcome-music" | "welcome2") {
+        if matches!(name, "settings-mods" | "settings-modgallery" | "welcome-music" | "welcome-spotify" | "welcome2") {
             st.mods = crate::mods::Registry::scan(&mut st.cfg, &crate::mods::package::directory());
             for m in &mut st.mods.items {
-                m.active = st.cfg.mods[m.id()].enabled && !m.needs_grant();
+                m.active = if name == "welcome-spotify" { m.id() == crate::mods::package::SPOTIFY } else { st.cfg.mods[m.id()].enabled && !m.needs_grant() };
             }
         }
         if name == "layers" {
@@ -225,7 +225,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
-            st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
+            st.players.push(os::media::Player { title: String::new(), key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
             What::Windows(id.into())
@@ -287,9 +287,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "welcome0" | "welcome" => What::Welcome(SetupStep::Intro),
         "welcome1" | "welcome-look" => What::Welcome(SetupStep::Appearance),
+        "welcome-guide" => What::Welcome(SetupStep::Guide),
         "welcome-panel" => What::Welcome(SetupStep::Panel),
-        "welcome-resources" => What::Welcome(SetupStep::Resources),
-        "welcome2" | "welcome-music" => What::Welcome(SetupStep::Music),
+        "welcome-resources" => {
+            st.resources.hardware = crate::app::resources::Hardware::detect(false);
+            What::Welcome(SetupStep::Resources)
+        }
+        "welcome2" | "welcome-music" | "welcome-spotify" => What::Welcome(SetupStep::Music),
         "welcome-windows" => What::Welcome(SetupStep::Windows),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
@@ -788,8 +792,9 @@ fn sample(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, address, connected, battery| os::net::Bluetooth { name: n.into(), address: Some(address), connected, battery };
+    let bt = |n: &str, address, connected, battery| os::net::Bluetooth { name: n.into(), address: Some(address), connected, battery, ..Default::default() };
     st.net = os::net::Net {
+        alert_epoch: 0,
         online: true,
         name: "Lighthouse".into(),
         wireless: true,
@@ -923,6 +928,38 @@ fn prism_is_selectable_and_preserved() {
     cfg.save(&path).unwrap();
     assert_eq!(Config::load(&path).look.start_icon, StartIcon::Prism);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn practice_hints_fit_scrollable_body() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let st = sample(true, None, None);
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1000., h: 800. };
+    let guide = What::Welcome(SetupStep::Guide);
+    for width in [340, 640, 666, 860] {
+        let mut body = None;
+        gfx.offscreen(width, 480, 1., |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::welcome::draw(&mut ui, SetupStep::Guide);
+            body = ui.out.body;
+        })?;
+        let (area, height) = body.unwrap();
+        gfx.offscreen(area.w as u32, height as u32, 1., |p| {
+            let mut ui = Ui::new(p, &st, ctx);
+            views::body(&mut ui, &guide);
+            for s in &ui.out.spots {
+                if matches!(s.role, Role::Toggle(_)) {
+                    assert!(s.r.h >= 67., "width {width}, clipped hint {}: {:?}", s.label, s.r);
+                }
+                assert!(s.r.x >= 0. && s.r.y >= 0. && s.r.right() <= area.w && s.r.bottom() <= height, "width {width}, {} extends outside scrollable body: {:?} vs {height}", s.label, s.r);
+            }
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1527,7 +1564,7 @@ fn status_shortcuts_follow_visible_icons_and_handle_missing_hardware() -> Result
         })?;
     }
     st.sound = Default::default();
-    st.net = os::net::Net { name: "Wired network".into(), online: true, ..Default::default() };
+    st.net = os::net::Net { alert_epoch: 0, name: "Wired network".into(), online: true, ..Default::default() };
     for q in [Quick::Sound, Quick::Connections] {
         let what = What::Quick(q);
         let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
@@ -1842,11 +1879,11 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
         assert!(matches!(hit(22.0).act, Act::Open(What::Music)));
         assert!(matches!(hit(90.0).act, Act::Toggle(What::Home(Island::Pill))));
         let player = draw(&st, What::Player)?;
-        assert_eq!(player.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
+        assert_eq!(player.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Press(_, os::media::Button::Play | os::media::Button::Pause)))), playing.is_some());
         if playing.is_some() {
             assert!(matches!(hit(58.0).act, Act::Toggle(What::Player)));
-            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Slide(Slide::Seek))));
-            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Other))));
+            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Slide(Slide::Seek(_)))));
+            assert!(player.spots.iter().any(|s| matches!(s.act, Act::Open(What::MediaSources))));
             assert!(player.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home(Island::Pill)))));
         }
         assert!(player.spots.iter().any(|s| matches!(s.act, Act::Close)));
@@ -1854,10 +1891,10 @@ fn music_launcher_has_its_own_hit_target_in_the_pill_and_home() -> Result<()> {
         let music = draw(&st, What::Music)?;
         assert!(music.spots.iter().any(|s| matches!(s.act, Act::Close)));
         assert!(music.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home(Island::Pill)))));
-        assert_eq!(music.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
+        assert_eq!(music.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Press(_, os::media::Button::Play | os::media::Button::Pause)))), playing.is_some());
         assert!(music.spots.iter().all(|s| s.r.bottom() <= views::music::body(rect(0.0, 0.0, 864.0, 644.0)).y));
         assert_eq!(home.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Music))).count(), 1);
-        assert_eq!(home.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Toggle))), playing.is_some());
+        assert_eq!(home.spots.iter().any(|s| matches!(s.act, Act::Media(os::media::Cmd::Press(_, os::media::Button::Play | os::media::Button::Pause)))), playing.is_some());
     }
     let mut st = demo(true, None, None);
     st.events.clear();
@@ -2562,6 +2599,52 @@ fn no_bulk_clear_when_filtered() -> Result<()> {
             views::clips::draw(&mut ui);
             assert_eq!(ui.out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Menu(Menu::Clear(Tab::Stash, _))))), expected, "rows visible {} / {}", st.clips.len(), st.stash.items.len());
         })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "release offscreen timings, run alone"]
+fn mod_center_frames() -> Result<()> {
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 800. };
+    smooth_core::i18n::set_language(smooth_core::config::Lang::Ru);
+    for total in [4, 24, 96] {
+        let mut st = sample(true, None, None);
+        let (mut packages, errors) = crate::mods::package::discover(&std::path::PathBuf::from(std::env::var("SMOOTH_TEST_MODS").unwrap()));
+        assert!(errors.is_empty() && packages.len() == 4);
+        for n in 4..total {
+            let mut p = crate::mods::package::Package::load(&crate::mods::examples().join("counter")).unwrap();
+            p.spec.id = format!("sample-{n}");
+            p.spec.name = format!("Мод {n}");
+            packages.push(p);
+        }
+        st.mods = crate::mods::Registry::from_packages(&mut st.cfg, packages, errors);
+        for (page, query, offset) in [(Page::Mods, "", 0.), (Page::Mods, "Яндекс", 0.), (Page::Mods, "", 240.), (Page::ModGallery, "", 0.)] {
+            st.drafts.insert(Field::Settings, TextBox::new(query));
+            let mut times = vec![];
+            for _ in 0..34 {
+                let t = std::time::Instant::now();
+                gfx.offscreen(1000, 750, 1.25, |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::settings::draw(&mut ui, page);
+                    let (area, total) = ui.out.body.unwrap();
+                    p.inner(rect(0., -offset, area.w, total), |p| {
+                        let mut ui = Ui::new(p, &st, ctx);
+                        views::settings::body(&mut ui, page);
+                        assert!(!ui.out.spots.is_empty());
+                    });
+                })?;
+                times.push(t.elapsed().as_secs_f64() * 1000.);
+            }
+            times.drain(0..4);
+            times.sort_by(f64::total_cmp);
+            println!("FRAME {total} {page:?} {query:?} {offset} {:.3} {:.3}", (times[14] + times[15]) / 2., times[28]);
+        }
     }
     Ok(())
 }

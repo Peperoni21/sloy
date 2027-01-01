@@ -1,5 +1,17 @@
 # Производительность Layers 1.2.0
 
+## Методика для 1.4.0
+
+Для каждой версии сохраните отдельный релизный тестовый EXE. Запускайте `packaging/Measure-Graphics.ps1 -TestBinary <exe>` для неподвижной сцены и для движения. Режим `-Scene zones -Cases capture/120` использует тестовое окно под разнесёнными капсулой и панелью. Изменения проходят последовательно в промежутке, сверху, снизу и в обеих зонах. Для фильтра Windows укажите `filtered/120`. В тестовой сборке B переменная `LAYERS_ULTRA=1` включает Ultra.
+
+Сравнивайте минимум три повтора при одинаковых частотах, чередуя сборки. Записывайте GPU и частную память процесса, DWM отдельно, `fps` подачи и `paint_fps` записей поверхностей. Отдельная серия `-GpuTimestamps` даёт миллисекунды на очереди D3D11 и число образцов. Headless подходит для сравнения изображений. Плавность измеряется на живом рабочем столе.
+
+### Reproducing the 1.4 comparison
+
+Use a separate release test executable for each build. Compare three runs per mode on the same display. Record the shell and DWM separately. The motion workload opens and closes CPU and memory widgets. The zones workload uses a controlled window underneath two distant groups. Use `capture/120` for Desktop Duplication and `filtered/120` for the screen-sharing source. Report a failed source as unavailable. Timestamps cover the lens queue. Submitted updates and actual surface writes are independent counts.
+
+## Результаты 1.2.0
+
 ## Какой режим выбрать
 
 На RTX 5070 Ti при потоке в 400 обновлений/с **«Баланс» снизил медианную загрузку GPU процесса Layers с 2,67 до 1,09%** при сохранении преломления. Потребление выделенной видеопамяти практически не изменилось. Если важен именно объём памяти, «Производительность» убирает текстуры линзы, сохраняет объём и переходы. Для статичного плоского интерфейса есть «Суперпроизводительность».

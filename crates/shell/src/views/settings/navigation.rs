@@ -17,7 +17,7 @@ const SECTIONS: &[Section] = &[
     Section { icon: g::SEARCH, label: "Start and search", tabs: &[(Search, "Start and search")] },
     Section { icon: g::KEYBOARD, label: "Controls", tabs: &[(Keys, "Shortcuts"), (Spaces, "Workspaces")] },
     Section { icon: g::GLOBE, label: "Online services", tabs: &[(Feeds, "Weather and accounts"), (Ai, "AI limits")] },
-    Section { icon: '\u{EA86}', label: "Mods", tabs: &[(Mods, "Mods")] },
+    Section { icon: '\u{EA86}', label: "Mods", tabs: &[(Mods, "Installed"), (ModGallery, "Gallery")] },
     Section { icon: g::SPEED, label: "Graphics and performance", tabs: &[(Resources, "Graphics and performance")] },
     Section { icon: g::SETTINGS, label: "General", tabs: &[(General, "Language and time"), (Startup, "Startup and Windows"), (Privacy, "Privacy")] },
     Section { icon: g::INFO, label: "About", tabs: &[(About, "About")] },
@@ -114,7 +114,9 @@ fn sidebar(ui: &mut Ui, mut a: Rect, p: Page, searching: bool) -> Rect {
         let on = !searching && section.tabs.iter().any(|t| t.0 == p);
         let name = tr(section.label);
         if on {
-            ui.tile(r, 12., c.accent.alpha(if c.dark { 0.27 } else { 0.17 }));
+            let tint = c.accent.alpha(if c.dark { 0.29 } else { 0.16 });
+            ui.p.fill_gradient(r, 12., &[(0., tint), (1., tint.alpha(tint.a * 0.43))], true);
+            ui.p.stroke(r, 12., 1., c.accent.alpha(0.25));
             let h = (r.h * 0.48).min(18.);
             ui.out.ring = Some((rect(r.x + 4., r.cy() - h * 0.5, 3., h), 1.5));
         }
@@ -146,7 +148,7 @@ fn sidebar(ui: &mut Ui, mut a: Rect, p: Page, searching: bool) -> Rect {
             ui.text(name, q, font, if on { 680 } else { 480 }, c.text);
             icon
         };
-        ui.p.icon(section.icon, icon, 16., if on { c.text } else { c.dim });
+        ui.p.icon(section.icon, icon, 16., if on { c.accent.mix(c.text, 0.45) } else { c.dim });
         if target == About && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 12., r.cy(), 3.5, c.accent);
         }
@@ -167,7 +169,7 @@ fn tabs(ui: &mut Ui, r: Rect, p: Page, section: &Section) {
         let size = (13. * (ratio * 1.12).min(1.)).max(10.);
         ui.center(tr(label), cell.inset(2., 0.), size, if active { 720 } else { 500 }, if active { c.text } else { c.dim });
         if active {
-            ui.p.fill(rect(cell.x + 8., cell.bottom() - 3., cell.w - 16., 3.), 1.5, c.accent);
+            ui.out.sprites.push(Sprite { key: "settings:tab".into(), r: rect(cell.x + 8., cell.bottom() - 3., cell.w - 16., 3.), draw: Drawn::Dot(c.accent), magnify: false });
         }
         let spot = ui.spot(cell, tr(label), 9., Act::Open(What::Settings(tab)));
         spot.role = Role::Radio(active);

@@ -115,6 +115,7 @@ fn surface_no(s: Slot) -> usize {
         Slot::Pop => 3,
         Slot::Player => 4 + Island::ALL.len(),
         Slot::Pinned(id) => 5 + Island::ALL.len() + id,
+        Slot::Bar(Island::Mod(n)) => 1024 + usize::from(n),
         Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
     }
 }
@@ -136,8 +137,18 @@ pub fn vertical_slider(win: isize, slot: Slot, place: Place) -> usize {
     assert!((node.range.value(node.value) - 100.).abs() < 0.01);
     id
 }
+pub fn control(slot: Slot, p: Place, act: &Act, epoch: u32) -> usize {
+    let stamp = if matches!(act, Act::Mod(_)) { epoch } else { 0 };
+    encode(slot, p) | ((stamp as usize) << 32)
+}
+#[cfg(test)]
+pub fn test_control(win: isize, label: &str) -> usize {
+    let tree = snap(win);
+    tree.nodes.iter().find(|n| !n.hidden && n.name.starts_with(label)).unwrap_or_else(|| panic!("missing {label}: {:?}", tree.nodes.iter().map(|n| &n.name).collect::<Vec<_>>())).id
+}
 pub fn decode(id: usize) -> Option<(Slot, Place)> {
-    let slot = match id >> 20 {
+    let slot = match (id & 0xffff_ffff) >> 20 {
+        n if n >= 1024 => Slot::Bar(Island::Mod((n - 1024) as u16)),
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
@@ -178,7 +189,7 @@ pub fn publish(a: &App) {
                     Act::Field(x) if spot.role == Role::Field => Some(x),
                     _ => None,
                 };
-                let id = encode(slot, p);
+                let id = control(slot, p, &spot.act, a.st.mods.epoch);
                 if field.is_some() && field == a.st.field {
                     out.focus = id;
                 }
@@ -199,7 +210,7 @@ pub fn publish(a: &App) {
             }
         }
         if let Some((_, slot, p)) = a.focus.filter(|f| f.0 == s.input) {
-            out.focus = encode(slot, p);
+            out.focus = s.surface(slot).and_then(|f| f.page.spot(p)).map_or(0, |spot| control(slot, p, &spot.act, a.st.mods.epoch));
         }
         (s.input, Rc::new(out))
     });
@@ -207,7 +218,7 @@ pub fn publish(a: &App) {
     SNAPS.set(all);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
     let chosen = match a.panel() {
-        Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
+        Some(What::Start | What::Palette) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}, {}", h.title, h.kind, h.sub)),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
         _ => None,
@@ -235,10 +246,10 @@ fn listening() -> bool {
 }
 /// The keyboard is somewhere else now.
 pub fn focused(a: &App) {
-    let Some((win, slot, p)) = a.focus else { return };
+    let Some((win, _, _)) = a.focus else { return };
     if listening() {
         publish(a);
-        let it: IRawElementProviderSimple = Item { win, id: encode(slot, p) }.into();
+        let it: IRawElementProviderSimple = Item { win, id: snap(win).focus }.into();
         unsafe {
             let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
         }
@@ -389,6 +400,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_ControlTypePropertyId => VARIANT::from(
                 match n.role {
                     None => UIA_GroupControlTypeId,
+                    Some(Role::Text) => UIA_TextControlTypeId,
                     Some(Role::Button) => UIA_ButtonControlTypeId,
                     Some(Role::Toggle(_)) => UIA_CheckBoxControlTypeId,
                     Some(Role::Radio(_)) => UIA_RadioButtonControlTypeId,
@@ -434,8 +446,8 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
     }
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
         unsafe {
-            let a = SafeArrayCreateVector(VT_I4, 0, 2);
-            for (i, v) in [UiaAppendRuntimeId as i32, self.id as i32].iter().enumerate() {
+            let a = SafeArrayCreateVector(VT_I4, 0, 3);
+            for (i, v) in [UiaAppendRuntimeId as i32, self.id as i32, (self.id >> 32) as i32].iter().enumerate() {
                 SafeArrayPutElement(a, &(i as i32), v as *const i32 as _)?;
             }
             Ok(a)

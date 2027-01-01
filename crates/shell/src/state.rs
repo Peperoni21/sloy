@@ -28,8 +28,10 @@ pub enum What {
     /// Keep the opening capsule through relayouts, focus changes and folding.
     Home(Island),
     Player,
+    MediaSources,
     Music,
     Start,
+    Palette,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -55,6 +57,7 @@ pub enum What {
 pub enum SetupStep {
     Splash,
     Intro,
+    Guide,
     Appearance,
     Panel,
     Resources,
@@ -63,14 +66,30 @@ pub enum SetupStep {
     Windows,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gesture {
+    Move,
+    Quick,
+    Mixer,
+    Today,
+}
+
+#[derive(Default)]
+pub struct Practice {
+    pub offset: (f32, f32),
+    pub done: [bool; 4],
+    pub active: Option<Gesture>,
+}
+
 impl SetupStep {
     pub fn next(self) -> Act {
         Act::Open(What::Welcome(match self {
             Self::Splash => Self::Intro,
-            Self::Intro => Self::Appearance,
+            Self::Intro => Self::Guide,
+            Self::Guide => Self::Resources,
             Self::Appearance => Self::Panel,
-            Self::Panel => Self::Resources,
-            Self::Resources => Self::Music,
+            Self::Panel => Self::Music,
+            Self::Resources => Self::Appearance,
             Self::Music => Self::Windows,
             Self::SignIn => Self::Music,
             Self::Windows => return Act::FinishSetup,
@@ -111,6 +130,8 @@ pub enum Menu {
     Dock(usize, bool),
     App(String),
     StartApp(String),
+    StartFolder(String),
+    StartTargets(String, bool, usize),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -145,6 +166,7 @@ pub enum Page {
     Feeds,
     Privacy,
     Mods,
+    ModGallery,
     Spaces,
     About,
 }
@@ -159,6 +181,7 @@ pub enum CalendarPage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    FolderName,
     Search,
     Settings,
     SpaceName,
@@ -201,7 +224,7 @@ pub enum Slide {
     PlayerVolume,
     Brightness(isize),
     App(String),
-    Seek,
+    Seek(smooth_core::media::Target),
     Tint,
     Refraction,
     Blur,
@@ -215,7 +238,7 @@ impl Slide {
     /// The pointer and the painted thumb use the same endpoints in DIPs.
     pub fn rail(&self, hit: Rect) -> Rect {
         let half: f32 = match self {
-            Self::Seek => 6.0,
+            Self::Seek(_) => 6.0,
             Self::App(_) | Self::PlayerVolume => 7.0,
             _ => 10.0,
         };
@@ -247,6 +270,12 @@ pub enum Act {
     CenterSettings,
     FinishSetup,
     SetupGlass,
+    Practice(Gesture),
+    DragPracticeWidget {
+        max_x: f32,
+        max_y: f32,
+    },
+    ResetPractice,
     Open(What),
     Setting(Page, Rect),
     BackToSearch,
@@ -265,6 +294,9 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    StartTile(smooth_core::start::StartTile),
+    Organize(smooth_core::start::Edit),
+    FolderBack,
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -307,14 +339,20 @@ pub enum Act {
     Field(Field),
     Submit(Field),
     Slide(Slide),
-    Result(usize),
+    RetryPalette,
+    SearchWindow(isize, u32),
+    Result(usize, u64),
     Session(Session),
     Wifi(bool),
     Bluetooth(bool),
     BluetoothDevice(os::net::BluetoothAction),
+    DeviceInfo(Option<DeviceRow>),
+    Charge(Option<DeviceRow>),
     Connect(String, bool),
     Disconnect,
     Output(String),
+    Mic(smooth_core::microphone::Request),
+    LocateMic,
     Mixer,
     MoreQuick,
     CustomizeQuick,
@@ -450,6 +488,7 @@ pub struct Shot {
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
+    DeviceLow,
     Volume,
     Toast,
     Shot,
@@ -468,6 +507,37 @@ pub struct BarDisplay {
     pub enabled: bool,
 }
 
+/// Only for moving focus inside the current list. Never a pairing or alert identity.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DeviceRow {
+    Container(u128),
+    Address(u64),
+    Name(String),
+}
+impl DeviceRow {
+    pub fn of(d: &os::net::Bluetooth) -> Self {
+        d.container.map(Self::Container).or_else(|| d.address.map(Self::Address)).unwrap_or_else(|| Self::Name(d.name.clone()))
+    }
+}
+pub enum PanelFocus {
+    Source,
+    Microphone,
+    Battery(Option<DeviceRow>),
+}
+
+pub struct DeviceLow {
+    pub key: u128,
+    pub name: String,
+    pub level: u8,
+    pub others: usize,
+    pub until: Instant,
+}
+impl DeviceLow {
+    pub fn value(&self) -> String {
+        let extra = if self.others == 0 { String::new() } else { format!("  +{}", self.others) };
+        format!("{} %{}", self.level, extra)
+    }
+}
 pub struct State {
     /// Elapsed time in a rendered scene. The live shell uses the system clocks.
     pub frame_time: Option<Duration>,
@@ -509,9 +579,14 @@ pub struct State {
     pub music_failed: bool,
     /// Only the current WebView may keep its last music frame alive.
     pub music_preview: std::rc::Weak<crate::music::fold::Still>,
+    pub media_target: smooth_core::media::Target,
+    pub selection: smooth_core::media::Selection,
+    pub source_back: Option<What>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
+    pub mic: smooth_core::microphone::Control,
+    pub locate: Option<PanelFocus>,
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub from_connections: bool,
@@ -519,7 +594,11 @@ pub struct State {
     /// Only while the Appearance page is open. Never written to the profile.
     pub side_by_side: bool,
     pub edit_tiles: bool,
+    pub drag: crate::input::drag_hover::Hover,
+    pub start: StartView,
     pub tile_drop: Option<(smooth_core::config::QuickTile, bool)>,
+    pub charge: smooth_core::charge::Monitor,
+    pub device_low: Option<DeviceLow>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -573,7 +652,13 @@ pub struct State {
     pub search_return: Option<(Page, String, Rect)>,
     pub editing_display: Option<String>,
     pub setup_glass: bool,
+    pub practice: Practice,
     pub field: Option<Field>,
+    pub query_generation: u64,
+    pub result_revision: u64,
+    pub palette_key: crate::win::PaletteKey,
+    pub palette: bool,
+    pub search_top: usize,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -611,12 +696,23 @@ impl State {
         let liquid = self.material() == Glass::Liquid;
         let smooth = liquid && look.liquid_preset == LiquidPreset::Smooth;
         let stretch = if smooth && self.animations() && look.style == MotionStyle::Springy { look.stretch } else { 0. };
-        self.pal.optics = if liquid { smooth_core::color::Optics { smooth, blur: look.blur, fringe: look.fringe, stretch } } else { Default::default() };
+        self.pal.optics = if liquid {
+            smooth_core::color::Optics {
+                ultra: look.ultra_glass,
+                rtx: look.rtx_glass,
+                adaptive: self.cfg.general.resource_mode == smooth_core::config::ResourceMode::Balanced,
+                smooth,
+                blur: look.blur,
+                fringe: look.fringe,
+                stretch,
+            }
+        } else {
+            Default::default()
+        };
     }
 
     pub fn apply_look(&mut self) -> smooth_motion::Motion {
-        use smooth_core::config::{Lang, MotionSpeed, MotionStyle, Theme};
-        use smooth_motion::{Motion, Speed, Style};
+        use smooth_core::config::{Lang, Theme};
         let (cfg, sys) = (&self.cfg, self.look);
         smooth_core::i18n::set_language(match cfg.general.language {
             Lang::Auto => sys.language,
@@ -633,6 +729,12 @@ impl State {
         };
         self.pal = Palette::new(dark, accent.unwrap_or(self.accent), cfg.look.tint);
         self.apply_optics();
+        self.motion()
+    }
+
+    pub fn motion(&self) -> smooth_motion::Motion {
+        use smooth_core::config::{MotionSpeed, MotionStyle};
+        use smooth_motion::{Motion, Speed, Style};
         let cfg = &self.cfg;
         Motion {
             style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
@@ -711,16 +813,25 @@ impl State {
             track: None,
             music_failed: false,
             music_preview: Default::default(),
+            media_target: Default::default(),
+            selection: Default::default(),
+            source_back: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
+            mic: Default::default(),
+            locate: None,
             sound: Default::default(),
             mixer: false,
             from_connections: false,
             more_quick: false,
             side_by_side: false,
             edit_tiles: false,
+            drag: Default::default(),
+            start: Default::default(),
             tile_drop: None,
+            charge: Default::default(),
+            device_low: None,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -766,7 +877,13 @@ impl State {
             search_return: None,
             editing_display: None,
             setup_glass: false,
+            practice: Default::default(),
             field: None,
+            query_generation: 0,
+            result_revision: 0,
+            palette_key: Default::default(),
+            palette: false,
+            search_top: 0,
             results: vec![],
             clips: vec![],
             sort: Sort::All,
@@ -834,6 +951,9 @@ impl State {
         let installed = self.app(app).map(|a| &a.target);
         let open = self.wins.iter().filter(|w| w.aumid.eq_ignore_ascii_case(app) || self.owner.get(&w.hwnd).is_some_and(|id| id == app)).map(|w| &w.exe);
         installed.into_iter().chain(open).filter(|p| !p.is_empty()).cloned().collect()
+    }
+    pub fn player_can_toggle(&self) -> bool {
+        self.players.iter().find(|p| p.key == self.media_target.0).is_none_or(|p| p.can_play_pause)
     }
     pub fn player_session(&self) -> Option<&os::audio::Session> {
         let source = &self.track.as_ref()?.app;
@@ -926,6 +1046,10 @@ impl State {
         self.bar_on(monitor).music_star && self.mods.music()
     }
 
+    pub fn low_visible(&self, monitor: isize, now: Instant) -> bool {
+        self.device_low.as_ref().is_some_and(|d| d.until > now) && self.bar_island(monitor, Island::Pill) && self.bar_on(monitor).quick.bluetooth
+    }
+
     pub fn pill_active(&self, monitor: isize) -> bool {
         match self.pill(monitor) {
             Pill::Media => self.track.as_ref().is_some_and(|t| t.playing),
@@ -952,6 +1076,8 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.low_visible(monitor, now) {
+            Pill::DeviceLow
         } else if bar.shows(BarPart::Timer) && self.timer.is_some() {
             Pill::Timer
         } else if track.is_some_and(|t| t.playing) {
@@ -1122,5 +1248,46 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+}
+
+impl Hit {
+    /// Compare the payload, never the localized label or rank.
+    pub fn same_action(&self, other: &Self) -> bool {
+        use Act::*;
+        match (&self.act, &other.act) {
+            (Launch(a), Launch(b)) | (Copy(a), Copy(b)) => a == b,
+            (Url(a), Url(b)) => a == b && self.kind == other.kind,
+            (SearchWindow(a, p), SearchWindow(b, q)) => a == b && p == q,
+            (Timer(a), Timer(b)) => a == b,
+            (Open(a), Open(b)) => a == b,
+            (OpenSpace(a), OpenSpace(b)) => a == b && self.title == other.title,
+            (Session(a), Session(b)) => a == b,
+            (Focus, Focus) | (ColorPicker, ColorPicker) => true,
+            _ => false,
+        }
+    }
+}
+impl State {
+    pub fn reveal_result(&mut self) {
+        self.search_top = self.search_top.min(self.results.len().saturating_sub(1));
+        if self.selected < self.results.len() {
+            self.search_top = self.search_top.min(self.selected).max((self.selected + 1).saturating_sub(crate::views::start::ROWS));
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct StartView {
+    pub folder: Option<String>,
+    pub naming: Option<smooth_core::start::Edit>,
+    pub target: Option<smooth_core::start::Edit>,
+    pub ready: bool,
+    pub restore: Option<String>,
+    pub scroll: f32,
+}
+impl State {
+    pub fn folder(&self) -> Option<&smooth_core::start::StartFolder> {
+        self.cfg.bar.start_folders.iter().find(|f| Some(&f.id) == self.start.folder.as_ref())
     }
 }

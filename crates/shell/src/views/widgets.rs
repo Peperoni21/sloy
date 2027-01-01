@@ -508,7 +508,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let step = ((area.h - 20.0) / rows as f32).min(176.0);
     for (n, w) in list.iter().enumerate() {
         let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
-        let on = w.hwnd == st.active;
+        let on = if st.drag.aim.is_some() { st.drag.preview(ui.ctx.monitor, w.hwnd) } else { w.hwnd == st.active };
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
         }
@@ -582,7 +582,7 @@ mod tests {
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
-            st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
+            st.players.push(Player { key, title: String::new(), app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
     }

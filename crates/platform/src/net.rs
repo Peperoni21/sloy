@@ -29,6 +29,8 @@ pub struct Bluetooth {
     pub address: Option<u64>,
     pub connected: bool,
     pub battery: Option<u8>,
+    pub container: Option<u128>,
+    pub confirmed: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BluetoothAction {
@@ -42,6 +44,8 @@ pub enum BluetoothChange {
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
+    /// Force a fresh baseline even if the cached levels were identical.
+    pub alert_epoch: u64,
     pub online: bool,
     /// Name of the connection; the network's name on Wi-Fi.
     pub name: String,
@@ -83,6 +87,9 @@ pub enum Cmd {
     Scan,
     ScanBluetooth,
     WatchBluetooth(bool),
+    ChargeAlerts(bool),
+    ChargeEvent,
+    PollBluetooth,
     WifiPower(bool),
     BluetoothPower(bool),
     BluetoothDevice(BluetoothAction),
@@ -316,6 +323,11 @@ impl BluetoothWorker {
                 self.next_battery = Some(now + Duration::from_secs(15));
             }
             net.devices = devices;
+        } else {
+            for d in &mut net.devices {
+                d.battery = None;
+                d.confirmed = false;
+            }
         }
         if let Some(BluetoothChange::Pending(action)) = net.bluetooth_change {
             self.receive_link(action.address);
@@ -366,7 +378,29 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut attempt = 0u64;
         let mut pending = None;
         let mut next_scan = Instant::now();
+        let queued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut changes = None;
         loop {
+            match cmd {
+                Cmd::ChargeAlerts(on) => {
+                    changes = None;
+                    if on {
+                        changes = bluetooth::Changes::new(own.clone(), queued.clone()).ok();
+                        net.alert_epoch = net.alert_epoch.wrapping_add(1);
+                        cmd = Cmd::ScanBluetooth;
+                    } else {
+                        cmd = Cmd::Refresh;
+                    }
+                }
+                Cmd::ChargeEvent => {
+                    queued.store(false, std::sync::atomic::Ordering::Relaxed);
+                    cmd = if changes.is_some() { Cmd::ScanBluetooth } else { Cmd::Refresh };
+                }
+                _ => {}
+            }
+            if matches!(cmd, Cmd::ScanBluetooth | Cmd::Scan) {
+                bluetooth.next_battery = None;
+            }
             let scan = matches!(cmd, Cmd::Scan);
             let scan_bluetooth = matches!(cmd, Cmd::Scan | Cmd::ScanBluetooth | Cmd::WatchBluetooth(true) | Cmd::BluetoothPower(_) | Cmd::BluetoothDevice(_));
             match cmd {
@@ -444,7 +478,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 let wait = next_scan.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
                     Ok(c) => c,
-                    Err(RecvTimeoutError::Timeout) => Cmd::ScanBluetooth,
+                    Err(RecvTimeoutError::Timeout) => Cmd::PollBluetooth,
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             } else {
@@ -519,7 +553,7 @@ mod tests {
 
     #[test]
     fn bluetooth_changes_wait_for_the_selected_device() {
-        let device = |address, connected| Bluetooth { address: Some(address), connected, name: "AirPods Pro".into(), battery: None };
+        let device = |address, connected| Bluetooth { address: Some(address), connected, name: "AirPods Pro".into(), ..Default::default() };
         for connect in [true, false] {
             let mut net = Net { bluetooth: Some(true), ..Net::default() };
             let action = BluetoothAction { address: 1, connect };

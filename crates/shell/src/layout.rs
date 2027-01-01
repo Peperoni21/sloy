@@ -244,6 +244,26 @@ fn row(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32)
     placed.filter(|p| p.w > 0.).map(place).collect()
 }
 
+/// Reserve the full list height even when the current query has just one row.
+pub fn palette(st: &State, ctx: Ctx, size: (f32, f32)) -> Rect {
+    let b = st.bar_on(ctx.monitor);
+    let width = size.0.min(ctx.w - 24.);
+    let mut top = 12.;
+    let mut bottom = ctx.h - 12.;
+    let depth = row_depth(st, ctx.monitor) + 12.;
+    if b.edge == Edge::Top {
+        top = depth;
+    } else {
+        bottom = ctx.h - depth;
+    }
+    if st.detached_pill(ctx.monitor) && b.pill.placement == PillPlacement::Top {
+        top += bar::pill_height(st, ctx.monitor) + GAP;
+    }
+    let room = (bottom - top).max(1.);
+    let y = (ctx.h * 0.24).clamp(top, (bottom - 484.).max(top));
+    rect((ctx.w - width) * 0.5, y, width, size.1.min(room))
+}
+
 /// Start and its wider search view share the same centre, even when the bar is crowded.
 pub fn start(st: &State, ctx: Ctx, size: (f32, f32)) -> Rect {
     let edge = st.bar_on(ctx.monitor).edge;

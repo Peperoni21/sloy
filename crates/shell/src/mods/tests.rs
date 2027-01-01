@@ -400,3 +400,388 @@ fn mod_worker_timeout_and_approval() -> windows::core::Result<()> {
     assert_eq!(app.st.mods.confirm, Some(slot));
     Ok(())
 }
+
+#[test]
+fn spotify_package_cannot_override_a_profile_or_start_a_worker() {
+    let source = source().join("mods");
+    let mut cfg = Config::parse("");
+    Registry::scan(&mut cfg, &source);
+    assert!(cfg.mods[MUSIC].enabled && !cfg.mods[SPOTIFY].enabled);
+    cfg.mods.get_mut(SPOTIFY).unwrap().enabled = true;
+    cfg.mods.get_mut(MUSIC).unwrap().options.insert("home".into(), false);
+    let mut reg = Registry::scan(&mut cfg, &source);
+    assert!(!cfg.mods[MUSIC].enabled && !cfg.mods[MUSIC].options["home"]);
+    let player = reg.items.iter_mut().find(|m| m.id() == SPOTIFY).unwrap();
+    player.start(&cfg.mods[SPOTIFY]).unwrap();
+    assert!(player.js.is_none() && player.helper.is_none());
+    assert!(reg.spotify() && reg.music() && !reg.music_option("preload") && reg.music_option("home"));
+    let root = std::env::temp_dir().join(format!("layers-spotifast-manifest-{}", std::process::id()));
+    let folder = root.join(SPOTIFY);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(source.join(SPOTIFY).join("mod.toml"), folder.join("mod.toml")).unwrap();
+    std::fs::write(folder.join("main.js"), "function onEvent() {}").unwrap();
+    assert!(Package::load(&folder).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn mod_gallery_offline_and_disabled() {
+    let offers = gallery::offers();
+    assert_eq!(offers.len(), 3);
+    let mut cfg = Config::default();
+    let reg = Registry::scan(&mut cfg, &examples());
+    for o in offers {
+        let local = reg.find(&o.spec.id).unwrap();
+        assert_eq!(local.package.digest, o.digest);
+        assert!(!local.active && local.js.is_none());
+    }
+    assert!(gallery::find("web-example").is_none());
+}
+#[test]
+fn mod_gallery_routes() {
+    let mut st =
+        State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
+    st.palette = true;
+    for q in [">моды окна", ">mods windows", ">mody okna"] {
+        assert!(matches!(&crate::search::results(&st,q)[0].act, Act::Mod(Action::Details(_,id)) if id=="window-tools"));
+    }
+}
+
+#[test]
+#[ignore = "isolated gallery, live JS worker and native controls"]
+fn mod_gallery_live_cycle() -> windows::core::Result<()> {
+    let profile = smooth_platform::util::data_dir();
+    assert!(!profile.exists() && std::env::var_os("SMOOTH_TEST_WORKER").is_some());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    std::fs::create_dir_all(&profile)?;
+    app.load_mods();
+    let at = At { slot: Slot::Sheet, monitor: app.screens[0].m.id, from: Rect::default(), x: 0., y: 0. };
+    app.st.cfg.look.animations = false;
+    app.st.palette = true;
+    let open = crate::search::results(&app.st, ">моды")[0].act.clone();
+    app.act(open, at);
+    app.settle();
+    let h = app.screens.iter().find(|s| s.m.id == app.st.monitor).unwrap().input;
+    let details = crate::uia::test_control(h, smooth_core::i18n::tr("Details"));
+    app.asked(h, details, crate::uia::Ask::Focus);
+    app.asked(h, details, crate::uia::Ask::Press);
+    app.settle();
+    assert_eq!(app.st.mods.detail.as_deref(), Some("window-tools"));
+    app.asked(h, details, crate::uia::Ask::Press);
+    assert!(app.st.mods.find("window-tools").is_none());
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB};
+    app.input(Ev::Key(VK_RETURN.0));
+    assert!(app.st.mods.find("window-tools").is_none());
+    app.input(Ev::Key(VK_TAB.0));
+    app.input(Ev::Key(VK_ESCAPE.0));
+    assert!(app.st.mods.detail.is_none());
+    app.st.palette = true;
+    for (id, term) in [("window-tools", "окна"), ("stopwatch", "секундомер"), ("counter", "счётчик")] {
+        let action = crate::search::results(&app.st, &format!(">моды {term}"))[0].act.clone();
+        app.act(action, at);
+        assert_eq!(app.st.mods.detail.as_deref(), Some(id));
+        assert!(app.st.mods.find(id).is_none());
+        let digest = gallery::find(id).unwrap().digest.clone();
+        app.mods_action(Action::Install(app.st.mods.generation, id.into(), digest.clone()), at);
+        let m = app.st.mods.find(id).unwrap();
+        let n = m.slot;
+        assert!(!m.active && m.js.is_none() && app.st.cfg.mods[id].grant.is_empty());
+        println!("{id}: selected by >моды {term}, installed disabled, no worker or grant");
+        app.mods_action(Action::Toggle(n), at);
+        if id == "window-tools" {
+            app.settle();
+            let cancel = crate::uia::test_control(h, smooth_core::i18n::tr("Cancel"));
+            app.asked(h, cancel, crate::uia::Ask::Press);
+            assert!(app.st.mods.confirm.is_none());
+            assert!(!app.st.mods.get(n).unwrap().active && app.st.mods.worker_pids().count() == 0);
+            app.mods_action(Action::Toggle(n), at);
+            app.mods_action(Action::Grant(n, digest), at);
+            assert!(app.st.mods.get(n).unwrap().active);
+            app.mods_action(Action::Revoke(n), at);
+            assert!(app.st.cfg.mods[id].grant.is_empty());
+            println!("window-tools: UIA denial, explicit approval, enabled, revoked");
+        } else {
+            app.mods_action(Action::Button(n, if id == "counter" { "add" } else { "toggle" }.into()), at);
+            if id == "stopwatch" {
+                app.mods_action(Action::Button(n, "lap".into()), at);
+            }
+            for _ in 0..150 {
+                app.poll_mods();
+                if app.st.mods.get(n).unwrap().js.is_some() && !app.st.mods.get(n).unwrap().view.label.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let pid = app.st.mods.get(n).unwrap().js.as_ref().unwrap().pid();
+            app.load_mods();
+            assert_eq!(app.st.mods.find(id).unwrap().js.as_ref().unwrap().pid(), pid);
+            println!("{id}: enabled, action sent, same worker after rescan");
+        }
+        app.st.palette = true;
+    }
+    app.save();
+    let saved = Config::load(&profile.join("config.toml"));
+    assert!(saved.mods["stopwatch"].enabled && saved.mods["counter"].enabled && !saved.mods["window-tools"].enabled);
+    let worker = app.st.mods.find("counter").unwrap().js.as_ref().unwrap().pid();
+    let manage = |app: &mut App, id: &str, op| {
+        let generation = app.st.mods.generation;
+        for confirm in [false, true] {
+            app.mods_action(Action::Manage(generation, id.into(), op, confirm), at);
+        }
+        assert!(app.st.mods.notice.is_none(), "{:?}", app.st.mods.notice);
+    };
+    let stale = app.st.mods.bind(app.st.mods.find("window-tools").unwrap(), Action::Toggle(app.st.mods.find("window-tools").unwrap().slot));
+    manage(&mut app, "window-tools", library::Op::Remove);
+    app.load_mods();
+    assert!(app.st.mods.find("window-tools").is_none());
+    app.mods_action(stale, at);
+    assert!(app.st.mods.confirm.is_none());
+    manage(&mut app, "window-tools", library::Op::Return);
+    assert!(!app.st.mods.find("window-tools").unwrap().active && app.st.cfg.mods["window-tools"].grant.is_empty());
+    use std::io::Write;
+    for id in ["demo-clock", "demo-second"] {
+        for v in ["1.0.0", "1.1.0"] {
+            let path = profile.join("Тест обновления.zip");
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&path)?);
+            let options = zip::write::SimpleFileOptions::default();
+            let upgrade = v == "1.1.0";
+            writer.start_file("mod.toml", options).unwrap();
+            write!(writer, "api=1\nid='{id}'\nname='Demo'\nversion='{v}'\nplacement='right'\nmedia={upgrade}\n[settings.compact]\nlabel='Compact'\ndefault=false")?;
+            writer.start_file("main.js", options).unwrap();
+            writer.write_all(if upgrade { b"throw new Error('test failure')" } else { b"function onEvent(){return {label:'clock'}}" })?;
+            writer.finish().unwrap();
+            let c = archive::read(&path, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+            std::fs::remove_file(path)?;
+            let digest = c.record.digest.clone();
+            app.st.mods.candidate = Some(Box::new(c));
+            if !upgrade {
+                app.mods_action(Action::Publish(app.st.mods.operation, digest), at);
+                let n = app.st.mods.find(id).unwrap().slot;
+                let order = &mut app.st.cfg.bar.order;
+                order.retain(|i| *i != Island::Mod(n));
+                order.insert(1, Island::Mod(n));
+                app.st.cfg.bar.displays.entry("secondary".into()).or_default().quick.mod_ids.push(id.into());
+                app.mods_action(Action::Option(n, "compact".into()), at);
+                app.mods_action(Action::Toggle(n), at);
+                assert!(app.st.mods.find(id).unwrap().active);
+            } else {
+                let pid = app.st.mods.find(id).unwrap().js.as_ref().unwrap().pid();
+                app.mods_action(Action::Manage(app.st.mods.generation, id.into(), library::Op::Replace, false), at);
+                app.mods_action(Action::Back, at);
+                assert_eq!(app.st.mods.find(id).unwrap().js.as_ref().unwrap().pid(), pid);
+                manage(&mut app, id, library::Op::Replace);
+                assert!(crate::guard::ended(pid, Duration::from_secs(2)));
+                let n = app.st.mods.find(id).unwrap().slot;
+                assert!(!app.st.mods.get(n).unwrap().active && app.st.cfg.mods[id].grant.is_empty());
+                app.mods_action(Action::Toggle(n), at);
+                assert!(app.st.mods.get(n).unwrap().js.is_none());
+                app.mods_action(Action::Grant(n, digest), at);
+                for _ in 0..200 {
+                    app.poll_mods();
+                    if app.st.mods.get(n).unwrap().error.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(app.st.mods.get(n).unwrap().error.is_some());
+                manage(&mut app, id, library::Op::Return);
+                assert!(app.st.cfg.mods[id].options["compact"] && app.st.cfg.mods[id].grant.is_empty());
+                assert_eq!(app.st.cfg.bar.order[1], Island::Mod(app.st.mods.find(id).unwrap().slot));
+                let saved = Config::load(&profile.join("config.toml"));
+                assert!(saved.bar.displays["secondary"].quick.mod_ids.iter().any(|key| key == id));
+                assert_eq!(saved.mods[id].position, Some(1));
+                assert_eq!(app.st.mods.find(id).unwrap().package.spec.version, "1.0.0");
+                manage(&mut app, id, library::Op::Purge);
+                assert!(app.st.mods.records[id].backup.is_none());
+                println!("{id} 1.0.0 -> 1.1.0, rejected JS, restored 1.0.0; compact=true, disabled, backup purged");
+            }
+        }
+    }
+    assert_eq!(app.st.mods.find("counter").unwrap().js.as_ref().unwrap().pid(), worker);
+    println!("Counter worker preserved, UI Automation stale press rejected.");
+    if let Some(bridge) = std::env::var_os("SMOOTH_TEST_BRIDGE") {
+        let path = profile.join("fixture.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path)?);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("mod.toml", options).unwrap();
+        writer.write_all(b"api=1\nid='helper-check'\nname='Helper'\nversion='1'\nplacement='right'\nhelper='bridge.exe'")?;
+        writer.start_file("main.js", options).unwrap();
+        writer.write_all(b"function onEvent(e){if(e.type==='start')return {helper:'read'}; if(e.type==='helper')return {label:e.data.status};}")?;
+        writer.start_file("bin/bridge.exe", options).unwrap();
+        writer.write_all(&std::fs::read(bridge)?)?;
+        writer.finish().unwrap();
+        let count = app.st.mods.worker_pids().count();
+        let c = archive::read(&path, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let digest = c.record.digest.clone();
+        app.st.mods.candidate = Some(Box::new(c));
+        app.mods_action(Action::Publish(app.st.mods.operation, digest.clone()), at);
+        let n = app.st.mods.find("helper-check").unwrap().slot;
+        app.mods_action(Action::Toggle(n), at);
+        app.mods_action(Action::Cancel, at);
+        assert_eq!(app.st.mods.worker_pids().count(), count);
+        println!("ZIP helper: 0 new processes after preview, install, denial");
+        app.mods_action(Action::Toggle(n), at);
+        let script = profile.join("mods/helper-check/main.js");
+        let original = std::fs::read(&script)?;
+        std::fs::write(&script, "function onEvent(){}")?;
+        app.mods_action(Action::Grant(n, digest.clone()), at);
+        assert!(!app.st.mods.get(n).unwrap().active);
+        assert_eq!(app.st.mods.worker_pids().count(), count);
+        std::fs::write(script, original)?;
+        app.mods_action(Action::Toggle(n), at);
+        app.mods_action(Action::Grant(n, digest), at);
+        for _ in 0..200 {
+            app.poll_mods();
+            if app.st.mods.get(n).unwrap().view.label == "ready" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let m = app.st.mods.get(n).unwrap();
+        assert_eq!(m.view.label, "ready");
+        let pid = m.helper.as_ref().unwrap().pid();
+        app.mods_action(Action::Revoke(n), at);
+        assert!(crate::guard::ended(pid, Duration::from_secs(2)));
+        println!("ZIP helper: stale grant refused, helper ready after new approval, stopped on revoke");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "measure isolated settings navigation, no running mods"]
+fn mod_gallery_stress() -> windows::core::Result<()> {
+    use windows::Win32::System::{ProcessStatus::*, Threading::*};
+    let profile = smooth_platform::util::data_dir();
+    assert!(!profile.exists() && std::env::var_os("SMOOTH_TEST_WORKER").is_some());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    app.st.cfg.look.animations = false;
+    app.load_mods();
+    let at = app.keyboard();
+    let measure = |app: &App, when: &str| {
+        let workers = app.st.mods.worker_pids().count();
+        let helpers = app.st.mods.items.iter().filter(|m| m.helper.is_some()).count();
+        let web = app.pinned_web.len() + usize::from(app.web_panel.test_has_web());
+        let temp = std::env::temp_dir().read_dir().unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("layers-{}-", std::process::id()))).count();
+        assert_eq!((workers, helpers, web, temp), (0, 0, 0, 0));
+        unsafe {
+            let h = GetCurrentProcess();
+            let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+            GetProcessMemoryInfo(h, &mut m as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32).unwrap();
+            let mut t = [windows::Win32::Foundation::FILETIME::default(); 4];
+            GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]).unwrap();
+            let cpu = t[2..].iter().map(|t| ((t.dwHighDateTime as u64) << 32) + u64::from(t.dwLowDateTime)).sum::<u64>() as f64 / 10000.;
+            println!(
+                "{when} CPU={cpu}ms private={} GDI={} USER={} workers={workers} helpers={helpers} web={web} temp={temp}",
+                m.PrivateUsage,
+                GetGuiResources(h, GR_GDIOBJECTS),
+                GetGuiResources(h, GR_USEROBJECTS)
+            );
+        }
+    };
+    // Deliver dispatcher work between frames, as App::main_loop does.
+    let pump = |ms| unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let end = Instant::now() + Duration::from_millis(ms);
+        let mut msg = MSG::default();
+        while Instant::now() < end {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    for n in 0..53 {
+        if n == 3 {
+            measure(&app, "warm")
+        }
+        app.open(What::Settings(Page::ModGallery), None, None);
+        app.settle();
+        app.mods_action(Action::Details(app.st.mods.generation, "window-tools".into()), at);
+        app.settle();
+        app.mods_action(Action::Back, at);
+        app.settle();
+        app.close(false);
+        app.settle();
+        pump(50);
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("GALLERY_TEST_ZIP").unwrap());
+    assert_eq!(archive::read(&path, &std::sync::atomic::AtomicBool::new(false)).unwrap().record.digest, gallery::find("window-tools").unwrap().digest);
+    for op in 1..=20 {
+        app.open(What::Settings(Page::Mods), None, None);
+        let flag = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        app.st.mods.checking = Some(flag.clone());
+        app.st.mods.operation = op;
+        let file = path.clone();
+        let thread = std::thread::spawn(move || archive::read(&file, &flag).map(Box::new));
+        app.settle();
+        app.mods_action(Action::Back, at);
+        app.open(What::Settings(Page::General), None, None);
+        app.message(crate::jobs::Msg::ModZip(op, Some(thread.join().unwrap())));
+        assert!(app.st.mods.candidate.is_none() && app.st.mods.notice.is_none());
+        app.close(false);
+        app.settle();
+    }
+    pump(500);
+    measure(&app, "after50+20");
+    pump(30000);
+    app.settle();
+    measure(&app, "idle30s");
+    for _ in 0..50 {
+        app.open(What::Settings(Page::ModGallery), None, None);
+        app.settle();
+        app.mods_action(Action::Details(app.st.mods.generation, "window-tools".into()), at);
+        app.settle();
+        app.mods_action(Action::Back, at);
+        app.settle();
+        app.close(false);
+        app.settle();
+        pump(50);
+    }
+    pump(500);
+    measure(&app, "repeat50");
+    Ok(())
+}
+#[test]
+#[ignore = "copy of a synthetic 1.6 profile"]
+fn mod_gallery_upgrade_profile() {
+    let profile = std::path::PathBuf::from(std::env::var_os("GALLERY_COPY").unwrap());
+    let path = profile.join("config.toml");
+    let old = Config::load(&path);
+    assert_eq!(old.bar.start_folders.len(), 1);
+    assert_eq!(old.bar.displays["secondary"].quick.mod_ids.len(), 2);
+    let initial = Package::load(&profile.join("mods/window-tools")).unwrap().digest;
+    for _ in 0..2 {
+        let mut cfg = Config::load(&path);
+        library::recover(&profile, &mut cfg).unwrap();
+        let (packages, errors) = package::catalog(&mut cfg, &package::directory(), &profile);
+        assert!(errors.is_empty(), "{errors:?}");
+        let r = Registry::from_packages(&mut cfg, packages, errors);
+        assert_eq!(r.find("window-tools").unwrap().package.digest, initial);
+        assert!(!library::inventory(&profile).unwrap().contains_key("window-tools"));
+        cfg.save(&path).unwrap();
+        let next = Config::load(&path);
+        assert_eq!(old.bar.order, next.bar.order);
+        assert_eq!(old.bar.style, next.bar.style);
+        assert_eq!(old.bar.displays, next.bar.displays);
+        assert_eq!(old.bar.pins, next.bar.pins);
+        assert_eq!(old.bar.start_pins, next.bar.start_pins);
+        assert_eq!(old.bar.start_folders, next.bar.start_folders);
+        assert_eq!(old.search.palette_shortcut, next.search.palette_shortcut);
+        for (id, p) in &old.mods {
+            let new = &next.mods[id];
+            assert_eq!(p.options, new.options);
+            assert_eq!(p.position, new.position);
+            assert_eq!(p.enabled, new.enabled);
+        }
+    }
+}

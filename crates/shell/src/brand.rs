@@ -113,14 +113,17 @@ pub fn opening_mark(p: &Painter, area: Rect, seconds: f32) -> (Rect, f32) {
     p.glow(logo.center(size * 2.05, size * 1.8), rgb(0x398dff).alpha(0.10 + 0.34 * pulse));
     let panes = [(0x41d6ff, 0x214dc8), (0xe595ff, 0x7044dd), (0xc1ebff, 0x758aff)];
     for (i, (left, right)) in panes.into_iter().enumerate() {
-        let delay = i as f32 * 0.135;
-        let arrive = smooth(0.02 + delay, 0.74 + delay);
-        let alpha = smooth(0.02 + delay, 0.46 + delay);
-        let side = size * (0.76 + arrive * 0.24 + 0.022 * pulse);
+        let delay = i as f32 * 0.115;
+        // Lead with vertical travel, then complete the expansion as the
+        // panes lock together. Keep the specular peak on the startup cue.
+        let t = ((seconds - delay) / 0.81).clamp(0., 1.);
+        let arrive = 1. - (1. - t).powi(4) * (1. + 4. * t);
+        let alpha = smooth(delay, 0.37 + delay);
+        let side = size * (0.82 + smooth(delay + 0.04, delay + 0.71) * 0.18 + 0.016 * pulse);
         let origin = logo.center(side, side).offset(0.0, size * (1.0 - arrive) * (0.33 - i as f32 * 0.40));
         let offset = (1.0 - i as f32) * 0.23;
         let mid = origin.cy() + offset * side;
-        let light = smooth(0.65 + delay, 1.35 + delay);
+        let light = smooth(0.60 + delay, 1.30 + delay);
         let x = origin.x + side * (light * 1.6 - 0.3);
         let points = layer(origin, offset);
         let bottom = layer(origin.offset(0.0, side * 0.035), offset);
@@ -142,14 +145,16 @@ pub fn opening_mark(p: &Painter, area: Rect, seconds: f32) -> (Rect, f32) {
         let (x, y) = points[6];
         p.glow(rect(x - side * 0.36, y - 4.0, side * 0.72, 8.0), rgb(0xd0eeff).alpha(pulse * 0.49));
     }
-    let name = smooth(0.52, 1.06);
-    let wordmark = rect(area.x, logo.bottom() + size * 0.10 + 12.0 * (1.0 - name), area.w, size * 0.36);
+    let name = smooth(0.46, 1.0);
+    let wordmark = rect(area.x, logo.bottom() + size * 0.10 + 9.0 * (1.0 - name).powi(2), area.w, size * 0.36);
     (wordmark, name)
 }
 
 pub enum Cue {
     Start,
     Welcome,
+    Snap,
+    Tap,
     Ready,
 }
 
@@ -157,6 +162,8 @@ pub fn play(cue: Cue) {
     let audio: &'static [u8] = match cue {
         Cue::Start => include_bytes!("../res/startup.wav"),
         Cue::Welcome => include_bytes!("../res/welcome.wav"),
+        Cue::Snap => include_bytes!("../res/snap.wav"),
+        Cue::Tap => include_bytes!("../res/tap.wav"),
         Cue::Ready => include_bytes!("../res/ready.wav"),
     };
     // Playback is asynchronous. SND_MEMORY keeps reading these static bytes.

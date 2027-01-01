@@ -125,6 +125,10 @@ fn whole(st: &State, ctx: Ctx, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
         Island::Pill => Some(match st.pill(ctx.monitor) {
+            Pill::DeviceLow => {
+                let d = st.device_low.as_ref()?;
+                (format!("{} · {}", d.name, d.value()), Act::Charge(Some(DeviceRow::Container(d.key))))
+            }
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
                 (
@@ -309,6 +313,21 @@ fn quick_icons(f: &mut Flow, st: &State, bar: &BarStyle) {
         spot.alt = alt;
         spot.tip = Some(if hint.is_empty() { label.into() } else { format!("{detail} · {hint}") });
         spot.detail = detail;
+        if target == Quick::Main && (mic || camera) {
+            let mut labels = Vec::new();
+            if mic {
+                labels.push(format!("{} · {}", tr("Microphone"), st.in_use.microphone.iter().map(|a| st.app_name(a)).collect::<Vec<_>>().join(", ")));
+                if st.mic.pending.is_none() && matches!(st.mic.state, smooth_core::microphone::MicState::Ready { muted: true, .. }) {
+                    labels.push(tr("Communications microphone muted").into());
+                }
+                spot.alt = Act::Url("ms-settings:privacy-microphone".into());
+            }
+            if camera {
+                labels.push(tr("Camera").into());
+            }
+            spot.detail = labels.join(" · ");
+            spot.tip = Some(spot.detail.clone());
+        }
     };
     let power_gap = if battery.is_some() { 6. } else { 9. };
     let audio_gap = if volume { 4. } else { power_gap };
@@ -651,6 +670,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             } else {
                 format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], ["окно", "окна", "окон"]))
             };
+            if st.drag.highlights(ctx.monitor, &t.id) {
+                ui.p.fill(r.inset(1., 2.), 11., c.accent.alpha(0.35));
+            } else if on && bar.shows(Part::Indicators) {
+                let area = r.inset(2., 2.);
+                let tint = c.accent.alpha(if c.dark { 0.20 } else { 0.14 });
+                ui.p.fill_gradient(area, 10., &[(0., c.track.alpha(0.06)), (1., tint)], false);
+                ui.p.stroke(area, 10., 1., c.accent.alpha(0.18));
+            }
             let s = ui.spot(r.center((slot - 4.).max(icon), (r.h - 6.).max(32.)), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = (bar.labels && !bar.icons_only).then(|| name.clone());
@@ -891,6 +918,18 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx, mode: Pill) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
+        }
+        Pill::DeviceLow => {
+            let Some(d) = &st.device_low else {
+                return;
+            };
+            f.gap(16.);
+            f.icon(g::BLUETOOTH, 16., c.warn);
+            f.gap(8.);
+            let width = f.sh.measure(&d.name, 13.5, 600, None).0.ceil().min(190.) + 2.;
+            f.add(width, |ui, r| ui.text(&d.name, r, 13.5, 600, c.text));
+            f.text(&format!(" · {}", d.value()), 13.5, 650, c.text);
+            f.gap(16.);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };

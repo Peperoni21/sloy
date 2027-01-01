@@ -103,6 +103,8 @@ mod tests {
     fn v13_preset_fields() {
         let mut cfg = Config::default();
         cfg.look.refract_windows = true;
+        cfg.look.ultra_glass = true;
+        cfg.look.rtx_glass = true;
         cfg.look.animations = false;
         cfg.look.font = "Example".into();
         cfg.general.resource_mode = ResourceMode::SuperPerformance;

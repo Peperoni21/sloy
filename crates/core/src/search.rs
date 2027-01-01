@@ -121,11 +121,43 @@ pub fn as_url(q: &str) -> Option<String> {
     (host.contains('.') && !host.starts_with('.') && !host.contains('@') && port.parse::<u16>().is_ok() && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
+/// Translate physical keys without touching the editor or the active keyboard.
+pub fn layout_variant(query: &str) -> Option<String> {
+    const EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+    const RU: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю";
+    let q = query.trim().to_lowercase();
+    let first = q.split_whitespace().next()?;
+    if matches!(first, "timer" | "таймер" | "minutnik") || shortcut(&q).is_some() || q.split_whitespace().any(|w| w.chars().count() < 3) {
+        return None;
+    }
+    let latin = first.starts_with(|c: char| c.is_ascii_alphabetic());
+    let (from, to) = if latin { (EN, RU) } else { (RU, EN) };
+    q.chars()
+        .map(|c| {
+            if c == ' ' {
+                return Some(c);
+            }
+            if !c.is_alphabetic() {
+                return None;
+            }
+            from.chars().zip(to.chars()).find_map(|(a, b)| (a == c).then_some(b))
+        })
+        .collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     fn best<'a>(q: &str, names: &[&'a str]) -> Option<&'a str> {
         names.iter().filter_map(|n| score(q, n).map(|s| (s, *n))).max_by_key(|x| x.0).map(|x| x.1)
+    }
+    #[test]
+    fn layout_variant_keys_and_exclusions() {
+        assert_eq!(layout_variant(" ЫЕУФЬ ").as_deref(), Some("steam"));
+        assert_eq!(layout_variant("ghjdjlybr").as_deref(), Some("проводник"));
+        assert_eq!(layout_variant("руддщ цщкдв").as_deref(), Some("hello world"));
+        for q in ["ab", "x abc", "Steam тест", "rust-lang.org", r"C:\Папка\файл.txt", "2+2*3", "таймер 15", "timer ten", "yt lofi beats", "wiki cats", "https://abc", ""] {
+            assert_eq!(layout_variant(q), None, "{q}");
+        }
     }
     #[test]
     fn ranks() {

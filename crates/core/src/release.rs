@@ -4,9 +4,9 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "Peperoni21/sloy";
+pub const REPO: &str = "liqbyte/Layers";
 /// The complete distribution produced by the release workflow.
-const FILE: &str = "SLOY-Win11-x64.zip";
+const FILE: &str = "Layers-Win11-x64.zip";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 128 << 20;
 
@@ -62,7 +62,7 @@ pub fn read(json: &str) -> Option<Release> {
     if tag != format!("v{version}") && tag != version.to_string() {
         return None;
     }
-    let versioned = format!("SLOY-{version}-Win11-x64.zip");
+    let versioned = format!("Layers-{version}-Win11-x64.zip");
     let file = v.get("assets")?.as_array()?.iter().find(|a| matches!(a["name"].as_str(), Some(name) if name == FILE || name == versioned))?;
     let name = text(file, "name");
     let digest = text(file, "digest").to_lowercase();
@@ -172,12 +172,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/Peperoni21/sloy/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/liqbyte/Layers/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
-                "name": "SLOY-Win11-x64.zip", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/Peperoni21/sloy/releases/assets/1",
-                "browser_download_url": "https://github.com/Peperoni21/sloy/releases/download/v0.3.0/SLOY-Win11-x64.zip",
+                "name": "Layers-Win11-x64.zip", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "url": "https://api.github.com/repos/liqbyte/Layers/releases/assets/1",
+                "browser_download_url": "https://github.com/liqbyte/Layers/releases/download/v0.3.0/Layers-Win11-x64.zip",
             }],
         });
         change(&mut v);
@@ -205,13 +205,13 @@ mod tests {
     #[test]
     fn versioned_archive_must_match_the_release_tag() {
         let versioned = |v: &mut Value| {
-            v["assets"][0]["name"] = "SLOY-0.3.0-Win11-x64.zip".into();
-            v["assets"][0]["browser_download_url"] = "https://github.com/Peperoni21/sloy/releases/download/v0.3.0/SLOY-0.3.0-Win11-x64.zip".into();
+            v["assets"][0]["name"] = "Layers-0.3.0-Win11-x64.zip".into();
+            v["assets"][0]["browser_download_url"] = "https://github.com/liqbyte/Layers/releases/download/v0.3.0/Layers-0.3.0-Win11-x64.zip".into();
         };
         assert!(answer(versioned).is_some());
         assert!(answer(|v| {
             versioned(v);
-            v["assets"][0]["name"] = "SLOY-0.3.1-Win11-x64.zip".into();
+            v["assets"][0]["name"] = "Layers-0.3.1-Win11-x64.zip".into();
         })
         .is_none());
     }

@@ -93,15 +93,24 @@ pub struct Reflection {
     pending: Cell<bool>,
     active: Cell<bool>,
     first_sample: Cell<Option<Instant>>,
+    motion: smooth_motion::Motion,
 }
 
 impl Reflection {
-    pub fn new(gfx: &Rc<Gfx>, root: &ContainerVisual, above: &ContainerVisual, area: Rect, scale: f32, dark: bool) -> Result<Rc<Self>> {
+    pub fn new(gfx: &Rc<Gfx>, root: &ContainerVisual, above: &ContainerVisual, area: Rect, scale: f32, dark: bool, motion: smooth_motion::Motion) -> Result<Rc<Self>> {
         let c = &gfx.compositor;
         // Request the second sample promptly. The first call schedules the
         // canvas read, so its result is initially empty.
-        let mut light =
-            Self { inside: c.CreateContainerVisual()?, outside: c.CreateContainerVisual()?, points: vec![], dark, pending: Cell::new(false), active: Cell::new(true), first_sample: Cell::new(None) };
+        let mut light = Self {
+            inside: c.CreateContainerVisual()?,
+            outside: c.CreateContainerVisual()?,
+            points: vec![],
+            dark,
+            pending: Cell::new(false),
+            active: Cell::new(true),
+            first_sample: Cell::new(None),
+            motion,
+        };
         let (w, h) = (area.w, area.h);
         let web = views::music::body(rect(0., 0., w, h));
         // Reuse each animated brush twice. The tint sits under the native
@@ -191,6 +200,8 @@ impl Reflection {
 
     fn set(&self, rgba: &[u8]) -> Result<()> {
         let c = self.inside.Compositor()?;
+        let time = self.motion.reflection(self.starting());
+        let curve = smooth_compose::glass::ease(&c)?;
         for p in &self.points {
             let color = tint(rgba, p.x, p.y, self.dark);
             let last = p.previous.get();
@@ -199,8 +210,8 @@ impl Reflection {
                 continue;
             }
             let a = c.CreateColorKeyFrameAnimation()?;
-            a.InsertKeyFrame(1., ui_color(color))?;
-            a.SetDuration(span(Duration::from_millis(if self.starting() { 110 } else { 210 })))?;
+            a.InsertKeyFrameWithEasingFunction(1., ui_color(color), &curve)?;
+            a.SetDuration(span(time))?;
             p.stop.StartAnimation(h!("Color"), &a)?;
             p.previous.set(color);
         }

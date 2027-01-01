@@ -37,8 +37,13 @@ pub struct Sound {
     /// One notification for a wheel gesture, even when the mixer is closed.
     pub adjusted: Option<(String, f32)>,
 }
-#[derive(Clone, Debug)]
+use smooth_core::microphone::{MicState, Request};
+use std::sync::{atomic::AtomicU64, Arc};
+#[derive(Clone)]
 pub enum Cmd {
+    Mic(Request, std::time::Instant),
+    MicRefresh,
+    MicReset,
     Refresh,
     Volume(f32),
     /// Change by hundredths.
@@ -73,26 +78,35 @@ unsafe trait IPolicyConfig: IUnknown {
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
-struct Listener(Sender<Cmd>);
+struct Listener(Sender<Cmd>, Arc<AtomicU64>, bool);
 impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        let _ = self.0.send(if self.2 { Cmd::MicRefresh } else { Cmd::Refresh });
         Ok(())
     }
 }
 impl IMMNotificationClient_Impl for Listener_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.1.fetch_add(1, Relaxed);
+        let _ = self.0.send(Cmd::MicRefresh);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        let _ = self.0.send(Cmd::MicRefresh);
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        self.1.fetch_add(1, Relaxed);
+        let _ = self.0.send(Cmd::MicRefresh);
         Ok(())
     }
-    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+        if flow == eCapture && role == eCommunications {
+            self.1.fetch_add(1, Relaxed);
+            let _ = self.0.send(Cmd::MicRefresh);
+        } else {
+            let _ = self.0.send(Cmd::Refresh);
+        }
         Ok(())
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
@@ -173,13 +187,79 @@ fn step_app(device: &IMMDevice, app: &str, programs: &[String], steps: i32) -> O
 }
 
 /// Runs until the sender is dropped.
-pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+struct Input {
+    volume: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+    id: String,
+    name: String,
+    generation: u64,
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.volume.UnregisterControlChangeNotify(&self.callback);
+        }
+    }
+}
+impl Input {
+    fn read(&self) -> Result<MicState> {
+        let muted = unsafe { self.volume.GetMute()?.as_bool() };
+        Ok(MicState::Ready { id: self.id.clone(), generation: self.generation, name: self.name.clone(), muted })
+    }
+}
+fn microphone(e: &IMMDeviceEnumerator, open: &mut Option<Input>, callback: &IAudioEndpointVolumeCallback, epoch: &AtomicU64, request: Option<(&Request, std::time::Instant)>) -> Result<MicState> {
+    unsafe {
+        let generation = epoch.load(Relaxed);
+        let device = match e.GetDefaultAudioEndpoint(eCapture, eCommunications) {
+            Ok(d) => d,
+            Err(error) if error.code().0 as u32 == 0x80070490 => {
+                *open = None;
+                return Ok(MicState::Missing);
+            }
+            Err(error) => return Err(error),
+        };
+        let id = take(device.GetId()?);
+        if id.is_empty() {
+            return Ok(MicState::Unavailable);
+        }
+        if open.as_ref().is_none_or(|o| o.id != id || o.generation != generation) {
+            *open = None;
+            let store = device.OpenPropertyStore(STGM_READ)?;
+            let name = store.GetValue(&PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid })?.to_string();
+            let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            volume.RegisterControlChangeNotify(callback)?;
+            *open = Some(Input { volume, callback: callback.clone(), id, name, generation: epoch.fetch_add(1, Relaxed) + 1 });
+        }
+        let mic = open.as_ref().unwrap();
+        let state = mic.read()?;
+        if let Some((r, deadline)) = request.filter(|(r, _)| r.valid(&state)) {
+            let current = e.GetDefaultAudioEndpoint(eCapture, eCommunications)?;
+            if take(current.GetId()?) != mic.id || epoch.load(Relaxed) != mic.generation {
+                return Ok(MicState::Unavailable);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Ok(state);
+            }
+            let _ = mic.volume.SetMute(r.muted, std::ptr::null());
+            if epoch.load(Relaxed) != mic.generation {
+                return Ok(MicState::Unavailable);
+            }
+            return mic.read();
+        }
+        Ok(state)
+    }
+}
+pub fn start(post: Post<Sound>, post_mic: Post<(MicState, Option<Request>)>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
         let Ok(e) = enumerator() else { return };
-        let on_volume: IAudioEndpointVolumeCallback = Listener(own.clone()).into();
-        let on_device: IMMNotificationClient = Listener(own.clone()).into();
+        let epoch = Arc::new(AtomicU64::new(0));
+        let on_mic: IAudioEndpointVolumeCallback = Listener(own.clone(), epoch.clone(), true).into();
+        let mut mic = None;
+        let mut last_input = None;
+        let on_volume: IAudioEndpointVolumeCallback = Listener(own.clone(), epoch.clone(), false).into();
+        let on_device: IMMNotificationClient = Listener(own.clone(), epoch.clone(), false).into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
@@ -188,6 +268,20 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
+            if last_input.is_none() || matches!(next, Cmd::Mic(..) | Cmd::MicReset | Cmd::MicRefresh) {
+                if matches!(next, Cmd::MicReset) {
+                    mic = None;
+                }
+                let request = if let Cmd::Mic(r, deadline) = &next { Some((r, *deadline)) } else { None };
+                let state = microphone(&e, &mut mic, &on_mic, &epoch, request).unwrap_or_else(|_| {
+                    mic = None;
+                    MicState::Unavailable
+                });
+                if last_input.as_ref() != Some(&state) || request.is_some() || matches!(next, Cmd::MicReset) {
+                    last_input = Some(state.clone());
+                    post_mic((state, request.map(|(r, _)| r.clone())));
+                }
+            }
             // Read the active endpoint and its sessions after a switch, including
             // when the requested device has just been unplugged.
             if let Cmd::Device(id) = &next {

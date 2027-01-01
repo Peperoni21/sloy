@@ -365,7 +365,7 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn glow(&self, a: Rect, color: Color) {
-        if color.a <= 0.0 || a.w <= 0.0 || a.h <= 0.0 {
+        if color.a <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
             return;
         }
         let Some(stops) = self.gradient_stops(&[(0.0, color), (0.46, color.alpha(color.a * 0.42)), (1.0, color.alpha(0.0))]) else { return };
@@ -386,6 +386,11 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {
+        // Scrolling lists still lay out every control. Allocate Direct2D
+        // gradient stops and brushes only for the visible strip.
+        if a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
+            return;
+        }
         let q = radius.min(a.w / 2.0).min(a.h / 2.0);
         let end = if horizontal { (a.right(), a.y) } else { (a.x, a.bottom()) };
         if let Some(b) = self.gradient(stops, (a.x, a.y), end) {
@@ -393,6 +398,9 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn stroke(&self, a: Rect, radius: f32, width: f32, col: Color) {
+        if col.a <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
+            return;
+        }
         let a = a.inset(width / 2.0, width / 2.0);
         let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
@@ -400,6 +408,9 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
+        if col.a <= 0.0 || radius <= 0.0 || !self.sees(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius)) {
+            return;
+        }
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
@@ -615,8 +626,14 @@ impl<'a> Painter<'a> {
     }
 
     pub fn preview_lens(&self, preview: &Preview, area: Rect, radius: f32, palette: &Palette, strength: f32) -> Result<()> {
-        let surface = preview.lens(area, radius, palette, strength)?;
-        let bitmap = unsafe { self.dc.CreateBitmapFromDxgiSurface(&surface, None)? };
+        let ray = self.gfx.ray_preview(palette.optics.rtx && strength > 0.).and_then(|gpu| preview.ray_bitmap(&gpu, area, radius, palette, strength).ok()).and_then(|image| self.upload(&image));
+        let bitmap = match ray {
+            Some(bitmap) => bitmap,
+            None => {
+                let surface = preview.lens(area, radius, palette, strength)?;
+                unsafe { self.dc.CreateBitmapFromDxgiSurface(&surface, None)? }
+            }
+        };
         let size = unsafe { bitmap.GetPixelSize() };
         let m = Matrix3x2 { M11: area.w / size.width as f32, M12: 0., M21: 0., M22: area.h / size.height as f32, M31: area.x, M32: area.y };
         self.bitmap_fill(&bitmap, area, radius, 1., m)

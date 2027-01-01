@@ -34,7 +34,15 @@ pub fn preset_name(p: AppearancePreset) -> &'static str {
 fn palette(ui: &Ui, l: &Look) -> smooth_core::color::Palette {
     let mut c = smooth_core::color::Palette::new(ui.c.dark, ui.c.accent, l.tint);
     if ui.st.look.transparency && !ui.st.cfg.general.resource_mode.opaque() && l.glass == Glass::Liquid {
-        c.optics = smooth_core::color::Optics { smooth: l.liquid_preset == LiquidPreset::Smooth, blur: l.blur, fringe: l.fringe, stretch: if ui.st.animations() { l.stretch } else { 0. } };
+        c.optics = smooth_core::color::Optics {
+            ultra: l.ultra_glass,
+            rtx: l.rtx_glass,
+            adaptive: false,
+            smooth: l.liquid_preset == LiquidPreset::Smooth,
+            blur: l.blur,
+            fringe: l.fringe,
+            stretch: if ui.st.animations() { l.stretch } else { 0. },
+        };
     }
     c
 }
@@ -274,8 +282,12 @@ pub(super) fn preview(ui: &Ui, r: Rect, cfg: &smooth_core::config::BarStyle) {
         let mut content = pill.inset(9.0, 0.0);
         if ui.st.pill_star(ui.ctx.monitor) && content.w >= 75.0 {
             let star = content.cut_left(19.0);
-            ui.p.circle(star.cx(), star.cy(), 8.5, rgb(0x141318));
-            ui.center("✦", star, 13.0, 750, rgb(0xffcc00));
+            if ui.st.mods.spotify() {
+                super::music::service_mark(ui, star.center(17., 17.), true);
+            } else {
+                ui.p.circle(star.cx(), star.cy(), 8.5, rgb(0x141318));
+                ui.center("✦", star, 13.0, 750, rgb(0xffcc00));
+            }
             content.cut_left(7.0);
         }
         if cfg.shows_track() && content.w >= 102.0 {

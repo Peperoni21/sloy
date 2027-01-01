@@ -1,8 +1,11 @@
 //! Runtime registry and lifecycle. Numeric slots live only for one scan.
 //! Long-lived settings and placement use the folder ID.
+pub mod archive;
+pub mod gallery;
 pub mod js;
+pub mod library;
 pub mod package;
-mod process;
+pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -13,7 +16,7 @@ pub(crate) fn examples() -> std::path::PathBuf {
 use crate::app::{App, Tick};
 use crate::state::{State, What};
 use crate::views::topic;
-use package::{Package, MUSIC};
+use package::{is_player, Package, MUSIC, SPOTIFY};
 use process::Pipe;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -53,6 +56,13 @@ pub struct Button {
 }
 #[derive(Clone)]
 pub enum Action {
+    Manage(u64, String, library::Op, bool),
+    ChooseZip,
+    Publish(u64, String),
+    Details(u64, String),
+    Back,
+    Install(u64, String, String),
+    Bound(u64, String, String, Box<Action>),
     Scan,
     Folder,
     Toggle(u16),
@@ -87,13 +97,13 @@ impl Entry {
     }
     pub fn needs_grant(&self) -> bool {
         let spec = &self.package.spec;
-        spec.helper.is_some() || spec.media || spec.windows || (spec.panel == Panel::Web && self.id() != MUSIC)
+        spec.helper.is_some() || spec.media || spec.windows || (spec.panel == Panel::Web && !is_player(self.id()))
     }
     pub fn option(&self, key: &str) -> bool {
         self.options.get(key).copied().unwrap_or(true)
     }
     pub fn preload(&self) -> bool {
-        self.active && self.id() != MUSIC && self.options.get("preload") == Some(&true)
+        self.active && !is_player(self.id()) && self.options.get("preload") == Some(&true)
     }
     pub fn web_panel(&self) -> bool {
         matches!(self.package.spec.panel, Panel::Html | Panel::Web)
@@ -128,7 +138,7 @@ impl Entry {
     }
     fn wake(&mut self, p: &Preference) -> Result<(), String> {
         self.check_grant(p)?;
-        if self.id() != MUSIC && self.js.is_none() {
+        if !is_player(self.id()) && self.js.is_none() {
             let mut pipe = Pipe::spawn(Command::new(worker_exe()?).arg("--mod-host"))?;
             pipe.send(json!(self.package.script))?;
             if self.package.spec.helper.is_some() {
@@ -224,6 +234,19 @@ pub(crate) struct Hover {
 }
 #[derive(Default)]
 pub struct Registry {
+    pub operation: u64,
+    pub checking: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub candidate: Option<Box<library::Candidate>>,
+    pub epoch: u32,
+    pub generation: u64,
+    pub detail: Option<String>,
+    pub notice: Option<String>,
+    pub scroll: f32,
+    confirm_scroll: f32,
+    pub restore: Option<f32>,
+    pub records: BTreeMap<String, library::History>,
+    pub conflicts: std::collections::BTreeSet<String>,
+    pub pending: Option<(String, library::Op)>,
     pub items: Vec<Entry>,
     pub errors: Vec<String>,
     pub confirm: Option<u16>,
@@ -233,6 +256,24 @@ pub struct Registry {
     loaded: bool,
 }
 impl Registry {
+    pub fn bind(&self, m: &Entry, a: Action) -> Action {
+        Action::Bound(self.generation, m.id().into(), m.package.digest.clone(), Box::new(a))
+    }
+    pub fn new_layout(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+    }
+    pub fn reset_card(&mut self) {
+        self.new_layout();
+        if let Some(flag) = self.checking.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed)
+        }
+        self.pending = None;
+        self.candidate = None;
+        self.confirm = None;
+        self.detail = None;
+        self.notice = None;
+        self.restore = None;
+    }
     pub fn worker_pids(&self) -> impl Iterator<Item = u32> + '_ {
         self.items.iter().flat_map(|m| m.js.iter().chain(&m.helper)).map(Pipe::pid)
     }
@@ -251,10 +292,20 @@ impl Registry {
         !self.loaded || self.find(id).is_some_and(|m| m.active)
     }
     pub fn music(&self) -> bool {
-        self.enabled(MUSIC)
+        self.enabled(MUSIC) || self.spotify()
+    }
+    pub fn spotify(&self) -> bool {
+        self.find(SPOTIFY).is_some_and(|m| m.active)
+    }
+    pub fn player_id(&self) -> &'static str {
+        if self.spotify() {
+            SPOTIFY
+        } else {
+            MUSIC
+        }
     }
     pub fn music_option(&self, key: &str) -> bool {
-        self.music() && self.find(MUSIC).is_none_or(|m| m.option(key))
+        self.music() && self.find(self.player_id()).is_none_or(|m| m.package.spec.settings.contains_key(key) && m.option(key))
     }
     pub fn island_enabled(&self, island: Island) -> bool {
         match island {
@@ -263,7 +314,7 @@ impl Registry {
         }
     }
     pub fn buttons(&self, placement: Placement) -> impl Iterator<Item = &Entry> {
-        self.items.iter().filter(move |m| m.active && m.id() != MUSIC && (m.package.spec.placement == placement || m.package.spec.placement == Placement::Both))
+        self.items.iter().filter(move |m| m.active && !is_player(m.id()) && (m.package.spec.placement == placement || m.package.spec.placement == Placement::Both))
     }
     pub fn scan(cfg: &mut Config, dir: &std::path::Path) -> Self {
         let (packages, errors) = package::discover(dir);
@@ -278,6 +329,12 @@ impl Registry {
             }
         }
         cfg.bar.order.retain(|i| !matches!(i, Island::Mod(_)));
+        // Old profiles keep their original Yandex choice. A profile restored
+        // with both switches on has a single deterministic source.
+        let spotify = packages.iter().any(|m| m.spec.id == SPOTIFY) && cfg.mods.get(SPOTIFY).is_some_and(|p| p.enabled);
+        if spotify {
+            cfg.mods.entry(MUSIC.into()).or_default().enabled = false;
+        }
         let mut positions = Vec::new();
         for package in packages {
             let spec = &package.spec;
@@ -320,12 +377,41 @@ impl Registry {
 impl App {
     pub fn load_mods(&mut self) {
         let previous = self.st.cfg.mods.clone();
-        let (packages, errors) = package::catalog(&mut self.st.cfg, &package::directory(), &smooth_platform::util::data_dir());
+        let profile = smooth_platform::util::data_dir();
+        let recovery = library::recover(&profile, &mut self.st.cfg);
+        let blocked = recovery.is_err().then(|| library::blocked_id(&profile)).flatten();
+        let (mut packages, mut errors) = if recovery.is_ok() {
+            package::catalog(&mut self.st.cfg, &package::directory(), &profile)
+        } else if let Some(id) = &blocked {
+            package::catalog_except(&mut self.st.cfg, &package::directory(), &profile, Some(id))
+        } else {
+            package::discover(&package::directory())
+        };
+        if let Err(e) = recovery {
+            if blocked.is_none() {
+                packages.retain(|p| !library::allowed(&p.spec.id));
+            }
+            errors.push(format!("ModLibrary · {} · {} · {e}", blocked.as_deref().unwrap_or("?"), smooth_core::i18n::tr("Recovery needs attention. Files kept.")));
+        }
         if self.st.cfg.mods != previous {
             self.unsaved.config = true;
             self.after(Tick::Save, 400);
         }
-        let reg = Registry::from_packages(&mut self.st.cfg, packages, errors);
+        // Keep existing slots where possible. New entries are appended after live panels.
+        packages.sort_by_key(|pkg| self.st.mods.find(&pkg.spec.id).map_or(u16::MAX, |m| m.slot));
+        let mut reg = Registry::from_packages(&mut self.st.cfg, packages, errors);
+        match library::inventory(&profile) {
+            Ok(records) => reg.records = records,
+            Err(e) => reg.errors.push(format!("ModLibrary · {e}")),
+        }
+        for (id, h) in &reg.records {
+            if let Some(r) = &h.current {
+                if reg.find(id).is_none_or(|m| r.verify(&m.package.root).is_err()) {
+                    reg.conflicts.insert(id.clone());
+                    reg.errors.push(format!("{id} · {}", smooth_core::i18n::tr(library::CONFLICT)));
+                }
+            }
+        }
         self.replace_mods(reg);
     }
     #[cfg(test)]
@@ -334,10 +420,27 @@ impl App {
         self.replace_mods(reg);
     }
     fn replace_mods(&mut self, mut reg: Registry) {
+        reg.generation = self.st.mods.generation.wrapping_add(1);
+        reg.epoch = self.st.mods.epoch;
+        reg.new_layout();
+        self.show_focus(None);
+        if matches!(self.grab, crate::input::Grab::Press { .. }) {
+            self.grab = crate::input::Grab::None;
+        }
         // A numeric slot may belong to a different package after a rescan.
-        self.cancel_mod_hover();
-        if matches!(self.panel(), Some(What::Widget(Island::Mod(_)))) {
-            self.close(false);
+        let same = |old: &Registry, n| old.get(n).zip(reg.items.get(n as usize)).is_some_and(|(a, b)| a.id() == b.id() && a.package.digest == b.package.digest);
+        if self.st.mods.hover.is_some_and(|h| same(&self.st.mods, h.slot)) {
+            reg.hover = self.st.mods.hover.take();
+        } else {
+            self.cancel_mod_hover();
+        }
+        if let Some(What::Widget(Island::Mod(n))) = self.panel() {
+            if same(&self.st.mods, *n) {
+                reg.target = self.st.mods.target.take();
+            } else {
+                self.close(false);
+                self.drop_mod_web();
+            }
         }
         while let Some(p) = self.shown.pinned.iter().find(|p| {
             let What::Widget(Island::Mod(n)) = p.panel.what else { return false };
@@ -346,7 +449,6 @@ impl App {
             self.close_pinned(p.slot);
         }
         reg.pinned_targets = std::mem::take(&mut self.st.mods.pinned_targets);
-        self.drop_mod_web();
         // Keep a playing session and live JS instances on a no-op rescan.
         for item in &mut reg.items {
             let pref = &self.st.cfg.mods[item.id()];
@@ -356,6 +458,8 @@ impl App {
             if let Some(old) = self.st.mods.items.iter_mut().find(|o| o.active && o.id() == item.id() && o.package.digest == item.package.digest) {
                 std::mem::swap(&mut item.slot, &mut old.slot);
                 std::mem::swap(item, old);
+            } else if let Some(old) = self.st.mods.items.iter().find(|o| o.id() == item.id() && o.package.digest == item.package.digest && o.error.is_some()) {
+                item.error = old.error.clone();
             } else if let Err(e) = item.start(pref) {
                 item.stop(Some(e));
             }
@@ -378,12 +482,17 @@ impl App {
             self.close(false);
             self.drop_mod_web();
         }
+        if !self.st.mods.spotify() {
+            self.stop_spotify();
+        }
         if !self.st.mods.music() {
             if self.panel() == Some(&What::Music) {
                 self.close(false)
             } else if self.panel() == Some(&What::Welcome(crate::state::SetupStep::SignIn)) {
                 self.open(What::Welcome(crate::state::SetupStep::Music), None, None);
             }
+        }
+        if !self.st.mods.enabled(MUSIC) {
             self.cancel_music_fold();
             self.hover_music(false);
             for t in [Tick::Music, Tick::MusicLight, Tick::MusicRestore] {
@@ -392,16 +501,152 @@ impl App {
             self.music.hide();
             self.music = Default::default();
             self.st.music_preview = Default::default();
-            self.st.music_failed = false;
         } else if !self.st.mods.music_option("preload") {
             self.hover_music(false)
         }
         self.dirty |= topic::ALL;
         self.after(Tick::Mods, 0);
     }
+    fn change_package(&mut self, id: String, op: library::Op, candidate: Option<&library::Candidate>) {
+        let profile = smooth_platform::util::data_dir();
+        let r = &self.st.mods;
+        let history = r.records.get(&id).cloned().unwrap_or_default();
+        let result = library::begin(&profile, &self.st.cfg, &id, &history, op, candidate, r.items.len());
+        self.st.mods.pending = None;
+        let result = result.and_then(|tx| {
+            if op != library::Op::Purge {
+                if let Some(slot) = self.st.mods.find(&id).map(|m| m.slot) {
+                    if self.st.mods.hover.is_some_and(|h| h.slot == slot) {
+                        self.cancel_mod_hover()
+                    }
+                    self.st.mods.items[slot as usize].stop(None);
+                    self.st.mods.confirm = None;
+                    self.mod_state_changed();
+                }
+            }
+            tx.commit(&mut self.st.cfg)
+        });
+        if let Err(e) = result {
+            self.st.mods.notice = Some(if e == library::CONFLICT {
+                smooth_core::i18n::tr(library::CONFLICT).into()
+            } else {
+                format!("{} · {e}", smooth_core::i18n::tr("Check free space and file access, then try again."))
+            });
+        } else {
+            let scroll = self.st.mods.scroll;
+            self.load_mods();
+            self.st.mods.scroll = scroll;
+            if self.st.mods.find(&id).is_some() {
+                self.st.mods.detail = Some(id)
+            } else {
+                self.st.mods.detail = None;
+            }
+        }
+        self.show_focus(None);
+        self.st.mods.restore = Some(0.);
+        self.dirty |= topic::VIEW;
+    }
     pub fn mods_action(&mut self, action: Action, at: crate::acts::At) {
         use Action::*;
+        if !matches!(action, Bound(..) | Button(..) | Window(..)) {
+            self.st.mods.new_layout();
+        }
         let slot = match action {
+            Bound(g, id, digest, inner) => {
+                if self.st.mods.generation == g && self.st.mods.find(&id).is_some_and(|m| m.package.digest == digest) {
+                    self.mods_action(*inner, at);
+                }
+                return;
+            }
+            Manage(g, id, op, confirmed) => {
+                if g != self.st.mods.generation {
+                    return;
+                }
+                if confirmed {
+                    if self.st.mods.pending.as_ref() != Some(&(id.clone(), op)) {
+                        return;
+                    }
+                    let candidate = self.st.mods.candidate.take();
+                    self.change_package(id, op, candidate.as_deref());
+                } else {
+                    self.st.mods.pending = Some((id, op));
+                    self.st.mods.restore = Some(0.);
+                    self.show_focus(None);
+                    self.dirty |= topic::VIEW;
+                }
+                return;
+            }
+            ChooseZip => {
+                if self.st.mods.checking.is_some() {
+                    return;
+                }
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let op = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let flag = std::sync::Arc::default();
+                self.st.mods.reset_card();
+                self.st.mods.scroll = self.front().and_then(|(n, s)| self.screens[n].surface(s)).map_or(0., |s| s.page.scroll_position());
+                self.st.mods.operation = op;
+                crate::jobs::choose_mod(&self.link, op, std::sync::Arc::clone(&flag));
+                self.st.mods.checking = Some(flag);
+                self.st.mods.restore = Some(0.);
+                self.show_focus(None);
+                self.dirty |= topic::VIEW;
+                return;
+            }
+            Publish(op, digest) => {
+                if self.st.mods.operation != op {
+                    return;
+                }
+                let Some(v) = self.st.mods.candidate.take().filter(|v| v.record.digest == digest) else { return };
+                let id = v.spec.id.clone();
+                if self.st.mods.find(&id).is_some() {
+                    return;
+                }
+                self.change_package(id, library::Op::Install, Some(&v));
+                return;
+            }
+            Details(g, id) => {
+                if g != self.st.mods.generation {
+                    return;
+                }
+                if !matches!(self.panel(), Some(What::Settings(crate::state::Page::Mods | crate::state::Page::ModGallery))) {
+                    self.act(crate::state::Act::Open(What::Settings(crate::state::Page::ModGallery)), at);
+                }
+                self.st.mods.scroll = self.front().and_then(|(n, s)| self.screens[n].surface(s)).map_or(0., |s| s.page.scroll_position());
+                self.st.mods.reset_card();
+                self.st.mods.detail = Some(id);
+                self.st.mods.restore = Some(0.);
+                self.show_focus(None);
+                self.dirty |= topic::VIEW;
+                return;
+            }
+            Back => {
+                if self.st.mods.confirm.take().is_some() {
+                    self.st.mods.restore = Some(self.st.mods.confirm_scroll);
+                } else if self.st.mods.pending.take().is_none() {
+                    self.st.mods.reset_card();
+                    self.st.mods.restore = Some(self.st.mods.scroll);
+                } else {
+                    self.st.mods.restore = Some(0.);
+                }
+                self.show_focus(None);
+                self.dirty |= topic::VIEW;
+                return;
+            }
+            Install(g, id, digest) => {
+                if g != self.st.mods.generation || self.st.mods.detail.as_ref() != Some(&id) || self.st.mods.find(&id).is_some() {
+                    return;
+                }
+                let Some(o) = gallery::find(&id).filter(|o| o.digest == digest) else { return };
+                match library::Candidate::gallery(o) {
+                    Ok(v) => self.change_package(id, library::Op::Install, Some(&v)),
+                    Err(e) => {
+                        self.st.mods.notice = Some(e);
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+                return;
+            }
             Folder => {
                 let dir = package::user_directory();
                 if std::fs::create_dir_all(&dir).is_ok() {
@@ -414,8 +659,9 @@ impl App {
                 return;
             }
             Cancel => {
-                self.st.mods.confirm = None;
-                self.dirty |= topic::VIEW;
+                if self.st.mods.confirm.is_some() {
+                    self.mods_action(Back, at);
+                }
                 return;
             }
             Toggle(n) | Revoke(n) | Grant(n, _) | Option(n, _) | Click(n) | Button(n, _) | Window(n, ..) => n,
@@ -455,6 +701,7 @@ impl App {
             }
             return;
         }
+        let switching = is_player(&id) && !matches!(action, Option(..));
         let mut pref = self.st.cfg.mods[&id].clone();
         if let Option(_, ref key) = action {
             if !item.package.spec.settings.contains_key(key) {
@@ -478,14 +725,27 @@ impl App {
                 }
                 Toggle(_) if item.active => false,
                 Toggle(_) if item.needs_grant() && pref.grant != item.package.digest => {
+                    self.st.mods.confirm_scroll = self.front().and_then(|(n, s)| self.screens[n].surface(s)).map_or(0., |s| s.page.scroll_position());
                     self.st.mods.confirm = Some(slot);
+                    self.st.mods.restore = Some(0.);
+                    self.show_focus(None);
                     self.dirty |= topic::VIEW;
                     return;
                 }
                 Toggle(_) => true,
                 _ => return,
             };
-            self.st.mods.confirm = None;
+            if enable && !Package::load(&item.package.root).is_ok_and(|p| p.digest == item.package.digest) {
+                self.st.mods.confirm = None;
+                self.st.mods.restore = Some(0.);
+                self.st.mods.notice = Some(smooth_core::i18n::tr(library::CONFLICT).into());
+                self.dirty |= topic::VIEW;
+                return;
+            }
+            if self.st.mods.confirm.take().is_some() {
+                self.st.mods.restore = Some(self.st.mods.confirm_scroll);
+                self.show_focus(None);
+            }
             let m = &mut self.st.mods.items[slot as usize];
             m.stop(None);
             pref.enabled = enable;
@@ -495,7 +755,25 @@ impl App {
                 }
             }
         }
+        if switching {
+            if let Some(slot) = self.shown.pin_for(&What::Music).map(|p| p.slot) {
+                self.close_pinned(slot);
+            }
+            self.st.music_failed = false;
+        }
+        let other = if pref.enabled && switching {
+            let other = if id == SPOTIFY { MUSIC } else { SPOTIFY };
+            if let Some(m) = self.st.mods.items.iter_mut().find(|m| m.id() == other) {
+                m.stop(None);
+            }
+            Some(other)
+        } else {
+            None
+        };
         self.set(|cfg| {
+            if let Some(other) = other {
+                cfg.mods.entry(other.into()).or_default().enabled = false;
+            }
             cfg.mods.insert(id, pref);
         });
         self.mod_state_changed();

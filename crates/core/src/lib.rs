@@ -16,6 +16,7 @@ pub mod release;
 pub mod removal;
 pub mod search;
 pub mod spaces;
+pub mod start;
 pub mod stash;
 pub mod store;
 pub mod tasks;
@@ -29,3 +30,7 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 pub const APP: &str = "Layers";
 /// Stable identity retained for existing profiles, update assets and mod contracts.
 pub const LEGACY_APP: &str = "SLOY";
+
+pub mod charge;
+pub mod media;
+pub mod microphone;

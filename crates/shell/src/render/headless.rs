@@ -31,6 +31,7 @@ fn invalid(message: impl AsRef<str>) -> Error {
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Scene {
+    mod_preview: Option<ModPreview>,
     width: u32,
     height: u32,
     scale: f32,
@@ -43,11 +44,20 @@ struct Scene {
     widgets: Vec<Widget>,
     tray: Vec<TrayIcon>,
     panel: String,
+    selected: Option<usize>,
+    insert_before: Option<String>,
+    drag_hover: Option<String>,
     pointer: Option<[f32; 2]>,
     scroll: f32,
     transparent: bool,
     wallpaper: Option<String>,
     cover: Option<String>,
+    media_sources: Option<Vec<Source>>,
+    selected_source: Option<u64>,
+    microphone: Option<Microphone>,
+    bluetooth_devices: Option<Vec<Device>>,
+    bluetooth: Option<bool>,
+    shortcut_conflict: bool,
     track: Option<Track>,
     pill: String,
     clock: Option<String>,
@@ -60,6 +70,7 @@ struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            mod_preview: None,
             width: 1920,
             height: 1080,
             scale: 1.0,
@@ -72,11 +83,20 @@ impl Default for Scene {
             widgets: vec![],
             tray: vec![],
             panel: "bar".into(),
+            selected: None,
+            insert_before: None,
+            drag_hover: None,
             pointer: None,
             scroll: 0.,
             transparent: false,
             wallpaper: None,
             cover: None,
+            media_sources: None,
+            selected_source: None,
+            microphone: None,
+            bluetooth_devices: None,
+            bluetooth: None,
+            shortcut_conflict: false,
             track: None,
             pill: "music".into(),
             clock: None,
@@ -148,6 +168,17 @@ struct Change {
     at: u32,
     #[serde(flatten)]
     fields: serde_json::Map<String, Value>,
+}
+
+/// Pointer keyframes are interpolated independently. Replacing the whole
+/// desktop at each pointer sample would finish an in-flight panel instantly.
+fn split_pointer(change: &mut Change) -> Result<Option<Option<[f32; 2]>>> {
+    let Some(value) = change.fields.remove("pointer") else { return Ok(None) };
+    let point = serde_json::from_value::<Option<[f32; 2]>>(value).map_err(|e| invalid(e.to_string()))?;
+    if point.is_some_and(|[x, y]| x.abs() > 32768. || y.abs() > 32768.) {
+        return Err(invalid("Invalid pointer"));
+    }
+    Ok(Some(point))
 }
 
 struct Assets<'a> {
@@ -267,7 +298,7 @@ fn widgets(st: &mut State, list: &[Widget], assets: &mut Assets) -> Result<()> {
     let mut ids = HashSet::new();
     for widget in list {
         let id = &widget.id;
-        if !ids.insert(id) || id == crate::mods::package::MUSIC {
+        if !ids.insert(id) || crate::mods::package::is_player(id) {
             return Err(invalid(format!("Invalid or duplicate widget id: {id}")));
         }
         let package = if let Some(dir) = &widget.package {
@@ -319,7 +350,167 @@ fn order(st: &mut State, names: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    key: u64,
+    app: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    playing: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Microphone {
+    name: Option<String>,
+    muted: Option<bool>,
+    #[serde(default)]
+    in_use_by: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Device {
+    key: u64,
+    name: String,
+    #[serde(default)]
+    connected: bool,
+    battery: Option<u8>,
+}
+
+fn devices(st: &mut State, scene: &Scene) -> Result<()> {
+    use smooth_core::{
+        media::{Selection, Target},
+        microphone::MicState,
+    };
+    if scene.shortcut_conflict {
+        st.cfg.search.palette_hotkey = true;
+        st.palette_key.error = Some(1409);
+    }
+    if let Some(list) = &scene.media_sources {
+        let mut keys = HashSet::new();
+        st.players.clear();
+        for p in list {
+            if !keys.insert(p.key) {
+                return Err(invalid("Duplicate media key"));
+            }
+            st.names.insert(p.app.clone(), if p.name.is_empty() { p.app.clone() } else { p.name.clone() });
+            st.players.push(os::media::Player { key: p.key, app: p.app.clone(), title: p.title.clone(), playing: p.playing, can_play_pause: true, can_prev: true, can_next: true });
+        }
+        st.selection = scene.selected_source.map_or(Selection::Auto, Selection::Selected);
+        let source = match scene.selected_source {
+            Some(k) => Some(list.iter().find(|p| p.key == k).ok_or_else(|| invalid("Unknown selected_source"))?),
+            None => list.first(),
+        };
+        if let Some(p) = source {
+            st.media_target = Target(p.key, 1);
+            if let Some(t) = &mut st.track {
+                t.app = p.app.clone();
+                t.title = if p.title.is_empty() { st.names[&p.app].clone() } else { p.title.clone() };
+                t.artist = st.names[&p.app].clone();
+                t.playing = p.playing;
+                t.sources = list.len();
+                if scene.cover.is_none() {
+                    t.cover = None;
+                    st.cover = None;
+                }
+            }
+        } else {
+            st.track = None;
+            st.cover = None;
+        }
+    } else if scene.selected_source.is_some() {
+        return Err(invalid("selected_source requires media_sources"));
+    }
+    if let Some(m) = &scene.microphone {
+        st.in_use.microphone = m.in_use_by.clone();
+        st.mic.state = match (&m.name, m.muted) {
+            (Some(name), Some(muted)) => MicState::Ready { id: "scene".into(), generation: 1, name: name.clone(), muted },
+            (None, _) => MicState::Missing,
+            _ => MicState::Unavailable,
+        };
+    }
+    if let Some(list) = &scene.bluetooth_devices {
+        let mut keys = HashSet::new();
+        st.net.bluetooth = Some(scene.bluetooth.unwrap_or(true));
+        st.net.devices.clear();
+        for d in list {
+            if !keys.insert(d.key) || d.battery.is_some_and(|v| v > 100) {
+                return Err(invalid("Invalid Bluetooth key or battery"));
+            }
+            let connected = d.connected && st.net.bluetooth == Some(true);
+            st.net.devices.push(os::net::Bluetooth { name: d.name.clone(), address: Some(d.key), container: Some(d.key.into()), confirmed: true, connected, battery: d.battery.filter(|_| connected) });
+        }
+        st.net.devices.sort_by_key(|d| !d.connected);
+    } else if let Some(on) = scene.bluetooth {
+        st.net.bluetooth = Some(on);
+        if !on {
+            st.net.devices.clear();
+        }
+    }
+    if scene.pill == "device-low" {
+        let (d, level) =
+            st.net.devices.iter().filter(|d| d.connected && d.confirmed).filter_map(|d| Some((d, d.battery?))).min_by_key(|v| v.1).ok_or_else(|| invalid("No connected device with charge"))?;
+        st.device_low = Some(DeviceLow { key: d.container.unwrap(), name: d.name.clone(), level, others: 0, until: std::time::Instant::now() + Duration::from_secs(86400) });
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModPreview {
+    id: String,
+    state: String,
+}
+impl ModPreview {
+    fn apply(&self, st: &mut State) -> Result<()> {
+        use crate::mods::{gallery, library};
+        use smooth_core::i18n::tr;
+        let o = gallery::find(&self.id).ok_or_else(|| invalid("Unknown gallery ID"))?;
+        let state = self.state.as_str();
+        match state {
+            "available" | "conflict" | "active" | "rollback" | "update" => {}
+            "permission" if o.spec.windows => {}
+            "bad-zip" => {
+                st.mods.notice = Some(tr("Choose a ZIP containing one mod with no extra files.").into());
+                return Ok(());
+            }
+            _ => return Err(invalid("Invalid gallery state")),
+        }
+        if state != "available" {
+            let mut spec = o.spec.clone();
+            let mut digest = o.digest.clone();
+            if state == "conflict" {
+                spec.version = "local".into();
+                digest = "0".repeat(64);
+            }
+            let pkg = Package { spec, root: PathBuf::from("mods").join(&self.id), script: String::new(), html: None, digest };
+            st.mods = Registry::from_packages(&mut st.cfg, vec![pkg], vec![]);
+            let m = &mut st.mods.items[0];
+            m.active = state == "active";
+            m.view.label = if self.id == "stopwatch" { "00:27".into() } else { o.name().into() };
+            if state == "permission" {
+                st.mods.confirm = Some(0)
+            }
+            if matches!(state, "rollback" | "update" | "active" | "permission") {
+                let (mut h, c) = library::preview(o, state == "update");
+                if state != "rollback" {
+                    h.backup = None;
+                }
+                st.mods.records.insert(self.id.clone(), h);
+                st.mods.candidate = c;
+            }
+        }
+        st.mods.detail = Some(self.id.clone());
+        Ok(())
+    }
+}
 fn panel(st: &mut State, name: &str) -> Result<Option<What>> {
+    if name == "media-sources" {
+        return Ok(Some(What::MediaSources));
+    }
     if name == "bar" {
         return Ok(None);
     }
@@ -332,6 +523,22 @@ fn panel(st: &mut State, name: &str) -> Result<Option<What>> {
             return Err(invalid(format!("No windows for {id}")));
         }
         return Ok(Some(What::Windows(id.into())));
+    }
+    if let Some(query) = name.strip_prefix("palette:") {
+        st.palette = true;
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(query));
+        st.field = Some(Field::Search);
+        st.results = crate::search::results(st, query);
+        st.selected = 0;
+        return Ok(Some(What::Palette));
+    }
+    if let Some(id) = name.strip_prefix("start-folder:") {
+        st.start.folder = Some(id.into());
+        if st.folder().is_none() {
+            return Err(invalid(format!("Unknown Start folder: {id}")));
+        }
+        st.drafts.remove(&Field::Search);
+        return Ok(Some(What::Start));
     }
     if let Some(query) = name.strip_prefix("search:") {
         st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(query));
@@ -471,17 +678,30 @@ impl Desktop {
             st.icons.borrow_mut().insert(id.clone(), Some(image));
         }
         widgets(&mut st, &scene.widgets, assets)?;
+        // Preview text is captured here, before the first draw.
+        let motion = st.apply_look();
+        if let Some(preview) = &scene.mod_preview {
+            if scene.panel != "settings-modgallery" || !scene.widgets.is_empty() {
+                return Err(invalid("mod_preview needs settings-modgallery without widgets"));
+            }
+            preview.apply(&mut st)?;
+        } else if scene.panel == "settings-mods" && scene.widgets.is_empty() {
+            st.mods = Registry::scan(&mut st.cfg, &crate::mods::package::directory());
+            for m in &mut st.mods.items {
+                m.active = st.cfg.mods[m.id()].enabled && !m.needs_grant();
+            }
+        }
         tray(&mut st, &scene.tray, assets)?;
         if let Some(names) = &scene.order {
             order(&mut st, names)?;
         }
-        let motion = st.apply_look();
         gfx.shared.set_family(&st.cfg.look.font);
-        if !matches!(scene.pill.as_str(), "music" | "idle" | "code" | "toast" | "timer" | "volume" | "next" | "agent" | "agents") {
+        if !matches!(scene.pill.as_str(), "device-low" | "music" | "idle" | "code" | "toast" | "timer" | "volume" | "next" | "agent" | "agents") {
             return Err(invalid(format!("Unknown pill: {}", scene.pill)));
         }
         // An explicit session continues underneath a transient pill event.
-        let session = if scene.track.is_some() && matches!(scene.pill.as_str(), "volume" | "timer" | "code" | "toast") { st.track.take() } else { None };
+        let session =
+            if (scene.track.is_some() || scene.media_sources.is_some()) && matches!(scene.pill.as_str(), "device-low" | "volume" | "timer" | "code" | "toast") { st.track.take() } else { None };
         pick(&mut st, &format!("pill-{}", scene.pill));
         if session.is_some() {
             st.track = session;
@@ -496,7 +716,35 @@ impl Desktop {
         if st.volume_until.is_some() {
             st.volume_until = Some(expiry);
         }
+        devices(&mut st, &scene)?;
         let panel = panel(&mut st, &scene.panel)?;
+        if let Some(n) = scene.selected {
+            if n >= st.results.len() {
+                return Err(invalid("Selection outside search results"));
+            }
+            st.selected = n;
+            st.reveal_result();
+        }
+        if let Some(id) = &scene.insert_before {
+            use smooth_core::start::{Edit, StartTile};
+            st.start.target = Some(Edit::Place(StartTile::App(String::new()), StartTile::App(id.clone()), false));
+        }
+        if let Some(id) = &scene.drag_hover {
+            use crate::input::drag_hover::{Aim, Goal};
+            let goal = if let Some(window) = id.strip_prefix("window:") {
+                let hwnd = window.parse::<isize>().map_err(|_| invalid("Expected window number"))?;
+                if !st.wins.iter().any(|w| w.hwnd == hwnd) {
+                    return Err(invalid("Unknown preview"));
+                }
+                Goal::Window(hwnd, 0)
+            } else {
+                if st.app(id).is_none() {
+                    return Err(invalid("Unknown app"));
+                }
+                Goal::App(id.clone(), vec![])
+            };
+            st.drag.point(Some(Aim { gesture: 1, monitor: 1, goal }), std::time::Instant::now());
+        }
         let mut ctx = Ctx { apps: 0, monitor: 1, w, h };
         let panes = arrange(gfx, &st, &mut ctx, panel, anchor)?;
         let timer_start = st.timer.as_ref().map(|t| t.left());
@@ -539,7 +787,7 @@ fn arrange(gfx: &Gfx, st: &State, ctx: &mut Ctx, panel: Option<What>, anchor: &m
     for (i, target) in row {
         if i == Island::Pill && st.detached_pill(ctx.monitor) && !panel.as_ref().is_some_and(|w| overlay::pill_panel(st, ctx.monitor, w)) {
             use smooth_core::config::PillVisibility;
-            let visible = matches!(st.pill(ctx.monitor), Pill::Volume | Pill::Code | Pill::Toast | Pill::Shot)
+            let visible = matches!(st.pill(ctx.monitor), Pill::DeviceLow | Pill::Volume | Pill::Code | Pill::Toast | Pill::Shot)
                 || match st.bar_on(ctx.monitor).pill.visibility {
                     PillVisibility::Always => true,
                     PillVisibility::Events => st.pill_active(ctx.monitor),
@@ -602,10 +850,18 @@ impl Desktop {
             if previous.is_none() {
                 return 1.;
             }
-            if st.pal.optics.stretch > 0. && spring.is_some() {
-                return smooth_motion::liquid_spring(elapsed / self.motion.unfold().duration.as_secs_f32(), st.pal.optics.stretch).0;
-            }
             spring.map_or(1., |s| s.sample(0., 0., 1., elapsed).0)
+        };
+        let travel = |from: Rect, to: Rect, opening: bool| {
+            let timing = if opening { self.motion.unfold() } else { self.motion.fold() };
+            timing.for_distance(Shape { rect: from, radius: 0. }.travel_to(Shape { rect: to, radius: 0. }, 1.), 400.)
+        };
+        let lens_progress = |timing: smooth_motion::Tween| {
+            if st.pal.optics.stretch > 0. && !timing.duration.is_zero() {
+                smooth_motion::liquid_spring(elapsed / timing.duration.as_secs_f32(), st.pal.optics.stretch).0
+            } else {
+                timing.sample(Duration::from_secs_f32(elapsed)).0
+            }
         };
         if !self.scene.transparent {
             self.background(p);
@@ -644,10 +900,11 @@ impl Desktop {
             let old = previous.and_then(|old| old.panes.iter().find(|other| other.what == pane.what || pane.owner.is_some() && other.owner == pane.owner));
             let from = old.map_or(pane.origin, |old| old.target);
             let opening = !island && previous.is_some() && st.material() == Glass::Liquid && !self.motion.reduced && from.h < pane.target.h;
-            let timing = self.motion.unfold().for_distance(Shape { rect: from, radius: 0. }.travel_to(Shape { rect: pane.target, radius: 0. }, 1.), 400.);
-            let progress = if opening && st.pal.optics.stretch == 0. {
-                timing.sample(Duration::from_secs_f32(elapsed)).0
-            } else if island && old.is_some_and(|o| o.what != pane.what) {
+            let folding = island && old.is_some_and(|o| o.what != pane.what);
+            let timing = travel(from, pane.target, !folding);
+            let progress = if opening || folding && st.material() == Glass::Liquid {
+                lens_progress(timing)
+            } else if folding {
                 k(self.motion.retreat())
             } else if island {
                 k(self.motion.follow())
@@ -680,7 +937,8 @@ impl Desktop {
             let opacity = if fresh { progress.clamp(0., 1.) } else { 1. };
             let content_reveal = if opening {
                 let delay = timing.content_delay().as_secs_f32();
-                ((elapsed - delay) / (timing.duration.as_secs_f32() - delay).max(0.001)).clamp(0., 1.)
+                let t = ((elapsed - delay) / (timing.duration.as_secs_f32() - delay).max(0.001)).clamp(0., 1.);
+                t * t * (3. - 2. * t)
             } else {
                 1.
             };
@@ -715,13 +973,19 @@ impl Desktop {
             })?;
         }
         for (old, pane) in closing {
-            let progress = k(self.motion.retreat());
+            let progress = if st.material() == Glass::Liquid { lens_progress(travel(pane.target, pane.origin, false)) } else { k(self.motion.retreat()) };
             if progress < 1. {
                 let r = between(pane.target, pane.origin, progress);
+                // Fade the page at its original anchor. Following the shrinking
+                // glass would drag full-size text across the mask as it folds.
+                let fade = (1. - elapsed / self.motion.content_out().as_secs_f32().max(0.001)).clamp(0., 1.).powi(2);
                 p.opacity(1. - progress, None, |p| {
                     glass(p, Shape { rect: r, radius: views::radius(&pane.what, r.h).min(r.w.min(r.h) / 2.) })?;
-                    p.opacity(1., Some((r, views::radius(&pane.what, r.h))), |p| {
-                        view_at(p, &old.st, old.ctx, &pane.what, r.center(pane.target.w, pane.target.h), &FrameView { thumbs: Some(&old.thumbs), ..Default::default() });
+                    if fade == 0. {
+                        return Ok(());
+                    }
+                    p.opacity(fade, Some((r, views::radius(&pane.what, r.h))), |p| {
+                        view_at(p, &old.st, old.ctx, &pane.what, pane.target, &FrameView { thumbs: Some(&old.thumbs), ..Default::default() });
                         Ok(())
                     })
                 })?;
@@ -769,21 +1033,20 @@ fn render(gfx: &Gfx, root: &Path, dir: &Path, mut input: Value, number: &mut u32
     if !(1..=240).contains(&fps) || !(1..=100_000).contains(&frames) {
         return Err(invalid("Expected fps 1..240 and frames 1..100000"));
     }
-    let changes: Vec<Change> = serde_json::from_value(fields.remove("timeline").unwrap_or(Value::Array(vec![]))).map_err(|e| invalid(e.to_string()))?;
+    let mut changes: Vec<Change> = serde_json::from_value(fields.remove("timeline").unwrap_or(Value::Array(vec![]))).map_err(|e| invalid(e.to_string()))?;
     let mut last = 0;
     let mut pointers = Vec::new();
-    for change in &changes {
+    for change in &mut changes {
         if change.at <= last || change.at >= frames {
             return Err(invalid("timeline.at must increase from 1 to frames - 1"));
         }
         last = change.at;
-        if let Some(value) = change.fields.get("pointer") {
-            let point = serde_json::from_value::<Option<[f32; 2]>>(value.clone()).map_err(|e| invalid(e.to_string()))?;
+        if let Some(point) = split_pointer(change)? {
             pointers.push((change.at, point));
         }
     }
     let mut assets = Assets { root, images: HashMap::new() };
-    let mut changes = changes.into_iter().peekable();
+    let mut changes = changes.into_iter().filter(|c| !c.fields.is_empty()).peekable();
     let mut anchor = layout::PillAnchor::default();
     let mut desktop = Desktop::new(gfx, serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?, &mut assets, 0, &mut anchor)?;
     let mut start = (0, desktop.scene.pointer);
@@ -857,4 +1120,63 @@ pub fn run(args: &[String]) -> Result<()> {
         None => render(&gfx, Path::new("."), dir, serde_json::json!({}), &mut number)?,
     }
     Ok(())
+}
+
+#[test]
+fn cursor_keyframes_preserve_motion_and_validate_coordinates() {
+    let split = |s: &str| {
+        let mut c = serde_json::from_str::<Change>(s).unwrap();
+        (split_pointer(&mut c), c.fields.is_empty())
+    };
+    let (pointer, cursor_only) = split(r#"{"at":5,"pointer":[4,12]}"#);
+    assert!(cursor_only && pointer.unwrap() == Some(Some([4., 12.])));
+    let (pointer, cursor_only) = split(r#"{"at":7,"pointer":null,"panel":"quick"}"#);
+    assert!(!cursor_only && pointer.unwrap() == Some(None));
+    assert!(split(r#"{"at":8,"pointer":[33000,100]}"#).0.is_err());
+}
+
+#[test]
+fn palette_scene_shows_two_windows() {
+    let mut st = sample(true, None, None);
+    let list = serde_json::from_str::<Vec<App>>(
+        r#"[{"id":"editor","name":"Редактор","windows":["Проект — план","Проект — макет"]},{"id":"files","name":"Проводник","windows":["Загрузки"]},{"id":"steam","name":"Steam"}]"#,
+    )
+    .unwrap();
+    let mut assets = Assets { root: Path::new("."), images: HashMap::new() };
+    apps(&mut st, &list, &mut assets, &mut HashMap::new()).unwrap();
+    assert_eq!(panel(&mut st, "palette:@проект").unwrap(), Some(What::Palette));
+    assert_eq!(st.results.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Проект — план", "Проект — макет"]);
+    assert!(!crate::search::wants_files(&st));
+}
+
+#[test]
+fn devices_scene_rejects_invalid_keys_and_charge() {
+    for json in [
+        r#"{"media_sources":[],"selected_source":3}"#,
+        r#"{"media_sources":[{"key":1,"app":"a"},{"key":1,"app":"b"}]}"#,
+        r#"{"bluetooth_devices":[{"key":2,"name":"x","battery":101}]}"#,
+        r#"{"bluetooth_devices":[{"key":2,"name":"x"},{"key":2,"name":"y"}]}"#,
+    ] {
+        let scene: Scene = serde_json::from_str(json).unwrap();
+        assert!(devices(&mut sample(true, None, None), &scene).is_err());
+    }
+}
+
+#[test]
+fn devices_scene_session_and_zero() {
+    let scene:Scene=serde_json::from_str(r#"{"media_sources":[{"key":2,"app":"web","title":"A"},{"key":3,"app":"web","title":"B"}],"selected_source":3,"microphone":{"name":"USB","muted":true},"bluetooth_devices":[{"key":1,"name":"x","connected":true,"battery":0}],"pill":"device-low"}"#).unwrap();
+    let mut st = sample(true, None, None);
+    devices(&mut st, &scene).unwrap();
+    assert_eq!(st.track.unwrap().title, "B");
+    assert_eq!(st.device_low.unwrap().level, 0);
+    assert!(!st.mic.request().unwrap().muted);
+    assert_eq!(st.players.len(), 2);
+}
+#[test]
+fn mod_gallery_scene_validation() {
+    for (id, state, ok) in [("window-tools", "permission", true), ("counter", "permission", false), ("unknown", "available", false), ("counter", "running", false)] {
+        let mut st = sample(true, None, None);
+        assert_eq!(ModPreview { id: id.into(), state: state.into() }.apply(&mut st).is_ok(), ok);
+        assert_eq!(st.mods.worker_pids().count(), 0);
+    }
 }

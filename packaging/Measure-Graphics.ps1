@@ -3,7 +3,7 @@
 param(
     [ValidateRange(1,9)][int]$Passes=3,
     [ValidateRange(2,120)][int]$Seconds=6,
-    [ValidateSet('motion','idle')][string]$Scene='motion',
+    [ValidateSet('motion','idle','zones')][string]$Scene='motion',
     [string[]]$Cases=@('liquid/120','smooth/120','live/120','wallpaper/120','solid/120','flat/120','liquid/400','liquid/60'),
     [string]$Output='target/graphics.csv',
     [switch]$GpuTimestamps,

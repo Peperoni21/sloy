@@ -12,6 +12,7 @@ use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
+mod center;
 mod navigation;
 mod overview;
 mod preview;
@@ -292,7 +293,9 @@ impl<'u, 'a, 'p> List<'u, 'a, 'p> {
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
-            self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
+            use crate::mods::Action as A;
+            let kind = if matches!(act, Act::Mod(A::Install(..) | A::Publish(..))) { Kind::Primary } else { Kind::Normal };
+            self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, kind, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
@@ -341,71 +344,6 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
-    }
-}
-
-fn mod_rows(l: &mut List) {
-    use crate::mods::Action as A;
-    use smooth_core::mods::Panel;
-    let st = l.ui.st;
-    let reg = &st.mods;
-    l.button(tr("Mods folder"), "", tr("Open folder"), Act::Mod(A::Folder));
-    l.button(tr("Installed mods"), tr("Copy a mod folder here, then refresh the list."), tr("Refresh"), Act::Mod(A::Scan));
-    for e in &reg.errors {
-        l.note(e)
-    }
-    for m in &reg.items {
-        let n = m.slot;
-        let spec = &m.package.spec;
-        let label = match spec.panel {
-            Panel::Web => "WebView2",
-            Panel::Html => "HTML",
-            _ => smooth_core::APP,
-        };
-        l.section(&format!("{}   ·   {}   ·   {label}{}", spec.id, spec.version, if spec.helper.is_some() { " + EXE" } else { "" }));
-        l.switch(&spec.name, &spec.description, m.active, Act::Mod(A::Toggle(n)));
-        let granted = st.cfg.mods.get(m.id()).is_some_and(|p| p.grant == m.package.digest);
-        if let Some(err) = &m.error {
-            l.note(err)
-        }
-        if reg.confirm == Some(n) {
-            if let Some(exe) = &spec.helper {
-                l.note(tr("This EXE runs with your Windows account permissions. Only run software you trust."));
-                l.note(&m.package.root.join("bin").join(exe).display().to_string());
-            }
-            if spec.media {
-                l.note(tr("Read the current track and artist"))
-            }
-            if spec.windows {
-                l.note(tr("Move, resize or minimize the active window when you press a Layers button."))
-            }
-            if spec.panel == Panel::Web {
-                l.note(&format!("{} · {}", tr("Websites"), spec.domains.join(", ")));
-                if spec.settings.contains_key("preload") {
-                    l.note(tr("Loading on hover connects to the website before you click."))
-                }
-            }
-            l.button(&spec.name, &format!("SHA-256 · {}…", &m.package.digest[..16]), tr("Allow and enable"), Act::Mod(A::Grant(n, m.package.digest.clone())));
-            l.button(tr("Keep disabled"), "", tr("Cancel"), Act::Mod(A::Cancel));
-        } else if m.needs_grant() && granted {
-            l.button(tr("Permissions"), "", tr("Revoke"), Act::Mod(A::Revoke(n)));
-        }
-        if m.active && m.id() != crate::mods::package::MUSIC && matches!(spec.placement, smooth_core::mods::Placement::Pill | smooth_core::mods::Placement::Home | smooth_core::mods::Placement::Both) {
-            // A fourth shortcut may not fit in the compact header.
-            l.button(&spec.name, "", tr("Open"), Act::Mod(A::Click(n)));
-        }
-        for (key, s) in &spec.settings {
-            let label = if key == "preload" && s.label == "Load on hover" { tr("Load on hover") } else { &s.label };
-            let note = match key.as_str() {
-                "preload" if !m.active => tr("This preference takes effect when the mod is enabled."),
-                "preload" => super::resources::preload_note(st),
-                _ => "",
-            };
-            l.switch(label, note, m.option(key), Act::Mod(A::Option(n, key.clone())));
-        }
-    }
-    if reg.items.is_empty() {
-        l.note(tr("No mods installed"))
     }
 }
 
@@ -668,7 +606,7 @@ fn island_rows(l: &mut List) {
     if st.editing_display.is_none() {
         l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
     }
-    let mods = || st.mods.items.iter().filter(|m| m.active && m.id() != crate::mods::package::MUSIC && m.package.spec.placement != Placement::Home);
+    let mods = || st.mods.items.iter().filter(|m| m.active && !crate::mods::package::is_player(m.id()) && m.package.spec.placement != Placement::Home);
     if mods().next().is_some() {
         l.section(tr("Mods"));
         let standalone = |p| matches!(p, Placement::Left | Placement::Right);
@@ -764,7 +702,7 @@ fn detail_rows(l: &mut List) {
         l.button(tr("Notifications"), "", tr("Open"), Act::Open(What::Settings(Page::Alerts)));
         l.section(tr("Music in the pill"));
         if st.mods.music() {
-            l.style_switch(tr("Yandex Music star"), "", bar.music_star, |b| b.music_star ^= true);
+            l.style_switch(if st.mods.spotify() { tr("Spotify button") } else { tr("Yandex Music star") }, "", bar.music_star, |b| b.music_star ^= true);
         }
         l.style_switch(tr("Current track"), tr("Turn off to hide the cover, title and equalizer together"), bar.show_track, |b| b.show_track ^= true);
         if bar.show_track {
@@ -825,7 +763,7 @@ fn rows(l: &mut List, p: Page) {
                 resources::draw(l.ui, area);
             }
         }
-        Page::Mods => mod_rows(l),
+        Page::Mods | Page::ModGallery => center::rows(l, p),
         Page::Spaces => space_rows(l),
         Page::Quick => {
             display_reset(l);
@@ -982,6 +920,7 @@ fn rows(l: &mut List, p: Page) {
         Page::BarBehavior => {
             l.note(tr("These options apply to all displays."));
             l.note(tr("Drag settings or a widget with the middle mouse button. Release with Shift to keep it behind windows. Right-click to change layers."));
+            l.toggle(tr("Show windows when dragging files"), tr("Hold over an app, then drop on its window"), cfg.general.drag_hover_windows, |c| c.general.drag_hover_windows ^= true);
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
             l.pick(
                 tr("Hide by itself"),
@@ -1055,6 +994,21 @@ fn rows(l: &mut List, p: Page) {
                     ui.text(label, cell.offset(0., if compact { 0. } else { 10. }), 14., 600, ui.c.text);
                 }
             }
+            l.section(tr("Quick search"));
+            let shortcut = cfg.search.palette_shortcut;
+            let alt = shortcut == PaletteShortcut::AltSpace;
+            l.toggle(tr("Quick search from the keyboard"), if alt { tr("Replaces the window system menu shortcut while active") } else { "" }, cfg.search.palette_hotkey, |c| {
+                c.search.palette_hotkey ^= true
+            });
+            l.pick(tr("Keyboard shortcut"), "", picks!(shortcut, search.palette_shortcut; "Alt+Space"=>PaletteShortcut::AltSpace,"Ctrl+Shift+Space"=>PaletteShortcut::CtrlShiftSpace));
+            if let Some(code) = st.palette_key.error {
+                let reason = if code == 1409 { format!("{} {}", shortcut.label(), tr("is already in use")) } else { format!("{} · {} {code}", shortcut.label(), tr("Error")) };
+                l.button(&reason, "", tr("Retry"), Act::RetryPalette);
+                let other = if alt { PaletteShortcut::CtrlShiftSpace } else { PaletteShortcut::AltSpace };
+                l.button(tr("Choose another shortcut"), "", other.label(), Act::Set(Rc::new(move |c| c.search.palette_shortcut = other)));
+            }
+            let status = st.palette_key.active.map_or_else(|| tr("Shortcut inactive").to_string(), |(_, key)| format!("{} · {}", key.label(), tr("Active shortcut")));
+            l.button(tr("Open quick search"), &status, tr("Open"), Act::Open(What::Palette));
             l.section(tr("Search"));
             l.pick(
                 tr("Search the web with"),
@@ -1072,6 +1026,8 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle(tr("Low Bluetooth battery"), "", cfg.alerts.bluetooth_low, |c| c.alerts.bluetooth_low ^= true);
+            l.pick(tr("Battery threshold"), "", picks!(cfg.alerts.bluetooth_threshold, alerts.bluetooth_threshold; "10 %"=>10,"20 %"=>20,"30 %"=>30));
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
@@ -1238,7 +1194,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.note(tr("Login codes from messages are saved only if you pin them."));
             l.section(tr("What goes online"));
-            l.note(tr("Yandex Music connects to Yandex. Layers checks GitHub for updates when enabled. Other online features use the services you enable in Settings."));
+            l.note(tr("Music players connect to Yandex or Spotify. Layers checks GitHub for updates when enabled. Other online features use the services you enable in Settings."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -1459,6 +1415,12 @@ fn effects(l: &mut List) {
     let tint = look.tint_fraction();
     let inline_preset = l.a.w >= 270.;
     if liquid {
+        let preview = l.a.cut_top((l.a.w * 0.38).clamp(112., 170.));
+        if !l.dry {
+            super::appearance::desktop(l.ui, preview);
+        }
+        l.toggle(tr("Ultra glass"), tr("Softer reflections on curved edges. May increase GPU load."), look.ultra_glass, |c| c.look.ultra_glass ^= true);
+        l.toggle("rtx (Beta)", tr("Trace rays through the glass rim on a DXR 1.1 GPU. Other GPUs use standard glass."), look.rtx_glass, |c| c.look.rtx_glass ^= true);
         l.note(tr("Blur and colour fringe range from 0 to 200%. The standard value is 100%."));
         if !inline_preset {
             l.pick(tr("Glass preset"), "", picks!(look.liquid_preset, look.liquid_preset; "Layers" => LiquidPreset::Layers, "Smooth" => LiquidPreset::Smooth));
@@ -1469,9 +1431,10 @@ fn effects(l: &mut List) {
         if look.liquid_preset == LiquidPreset::Smooth {
             optical_slider(l, tr("Stretch"), look.stretch, Slide::Stretch);
         }
-        l.toggle(tr("Refract windows"), tr("Liquid Glass uses wallpaper by default. Live mode captures the display on the GPU and hides Layers from screen recordings."), look.refract_windows, |c| {
-            c.look.refract_windows ^= true
-        });
+        l.toggle(tr("Refract windows"), tr("Show open windows through the glass. By default this hides Layers from screen capture."), look.refract_windows, |c| c.look.refract_windows ^= true);
+        if look.refract_windows {
+            l.toggle(tr("Show in screen sharing"), tr("Keep Layers visible in remote sessions, screenshots and recordings. This uses more CPU."), look.share_glass, |c| c.look.share_glass ^= true);
+        }
         if let Some(message) = st.liquid_warning {
             l.note(tr(message));
         }

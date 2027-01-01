@@ -1,6 +1,10 @@
 //! First run and the setup wizard reopened from Settings.
 use super::{appearance, music, resources, settings};
-use crate::mods::{package::MUSIC, Action};
+use crate::mods::{
+    package::{MUSIC, SPOTIFY},
+    Action,
+};
+mod practice;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Bitmap;
@@ -12,8 +16,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub const SPLASH_TIME: Duration = Duration::from_millis(1440);
-pub const SPLASH_FADE: Duration = Duration::from_millis(440);
-pub const INTRO_TIME: Duration = Duration::from_millis(580);
 
 pub fn is_sign_in(w: &What) -> bool {
     *w == What::Welcome(SetupStep::SignIn)
@@ -25,16 +27,16 @@ pub fn title(step: SetupStep) -> &'static str {
         SetupStep::Appearance => tr("Appearance"),
         SetupStep::Panel => tr("Bar"),
         SetupStep::Resources => tr("Resources"),
-        SetupStep::Music | SetupStep::SignIn => tr("Yandex Music"),
+        SetupStep::Music | SetupStep::SignIn => tr("Music"),
+        SetupStep::Guide => tr("Gestures"),
         SetupStep::Windows => "Windows",
     }
 }
 
 pub fn size(ctx: Ctx, step: SetupStep) -> (f32, f32) {
     let (w, h): (f32, f32) = match step {
-        SetupStep::SignIn => (940.0, 680.0),
-        SetupStep::Splash | SetupStep::Intro => (836., 562.),
-        _ => (836., 610.),
+        SetupStep::SignIn => (1024.0, 746.0),
+        _ => (860., 640.),
     };
     (w.min(ctx.w - 24.0), h.min(ctx.h - 36.0))
 }
@@ -70,7 +72,7 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     mark(ui, top.cut_left(26.0).center(23.0, 23.0));
     top.cut_left(6.0);
     ui.icon_button(top.cut_right(30.0), g::CLOSE, tr("Close"), if step == SignIn { step.next() } else { Act::Close });
-    let steps = [Intro, Appearance, Panel, Resources, Music, Windows];
+    let steps = [Intro, Guide, Resources, Appearance, Panel, Music, Windows];
     let index = steps.iter().position(|&s| s == if step == SignIn { Music } else { step }).unwrap();
     ui.text(smooth_core::APP, top, 17., 800, c.text);
     ui.right(&format!("{}  {} / {}", tr("Step"), index + 1, steps.len()), top.inset(14., 0.), 12.5, 550, c.dim);
@@ -78,11 +80,22 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     let trail = a.cut_top(34.);
     for (i, (item, cell)) in steps.into_iter().zip(trail.columns(steps.len(), 7.)).enumerate() {
         let on = i == index;
-        let ink = if on { c.text } else { c.dim };
+        let ink = if on { c.on_accent } else { c.dim };
         let label = if item == Music { tr("Music") } else { title(item) };
-        let name = if cell.w < 105. { (i + 1).to_string() } else { label.to_owned() };
-        ui.center(&name, cell.inset(2., 3.).offset(0., -3.), 12.5, if on { 740 } else { 500 }, ink);
-        ui.p.fill(rect(cell.x, cell.bottom() - 3., cell.w, 3.), 1.5, if on { c.accent } else { c.line });
+        let name = if cell.w < ui.p.measure(label, 12.5, 740) + 10. { (i + 1).to_string() } else { label.to_owned() };
+        ui.p.fill(
+            cell,
+            12.,
+            if on {
+                c.accent
+            } else if i < index {
+                c.accent.alpha(0.10)
+            } else {
+                c.card
+            },
+        );
+        ui.center(&name, cell.inset(2., 3.), 12.5, if on { 740 } else { 500 }, ink);
+
         let spot = ui.spot(cell, label, 9., if on { Act::None } else { Act::Open(What::Welcome(item)) });
         spot.role = Role::Radio(on);
         spot.tip = Some(label.into());
@@ -96,33 +109,37 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
         SignIn => tr("Back to setup"),
         _ => tr("Continue"),
     };
-    let next_width = (ui.p.measure(next, 13.0, 600) + 32.0).max(116.0).min(foot.w * 0.54);
-    if let Some(back) = match step {
-        Appearance => Some(Intro),
-        Panel => Some(Appearance),
-        Resources => Some(Panel),
-        Music => Some(Resources),
-        Windows => Some(Music),
-        _ => None,
-    } {
+    let next_width = (ui.p.measure(next, 13.0, 600) + 54.0).max(142.0).min(foot.w * 0.60);
+    if index > 0 && step != SignIn {
+        let back = steps[index - 1];
         ui.button(foot.cut_left(84.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(back)));
     } else if step == Intro {
         let label = tr("Set up later");
         let w = (ui.p.measure(label, 13.0, 600) + 28.0).min(foot.w * 0.42);
         ui.button(foot.cut_left(w), None, label, Kind::Quiet, Act::Close);
     }
-    ui.button(foot.cut_right(next_width), None, next, Kind::Primary, step.next());
+    ui.button(foot.cut_right(next_width), if step == Windows { Some(g::CHECK) } else { None }, next, Kind::Primary, step.next());
+    if foot.w > 220. && step != SignIn {
+        let bar = foot.center(124., 4.);
+        ui.p.fill(bar, 2., c.line);
+        ui.p.fill(rect(bar.x, bar.y, bar.w * (index + 1) as f32 / steps.len() as f32, 4.), 2., c.accent);
+    }
 
     if step == SignIn {
         let mut info = rect(a.x, a.y - 6.0, a.w, 24.0);
-        ui.icon_button(info.cut_right(27.0), '\u{E72C}', tr("Refresh"), Act::Music(crate::music::Command::Reload));
-        ui.icon_button(info.cut_right(27.0), g::RIGHT, tr("Forward"), Act::Music(crate::music::Command::Forward));
-        ui.icon_button(info.cut_right(27.0), g::LEFT, tr("Back"), Act::Music(crate::music::Command::Back));
-        ui.text(tr("Your account stays with Yandex"), info, 12.0, 550, c.dim);
+        if ui.st.mods.spotify() {
+            ui.icon_button(info.cut_right(27.), g::GLOBE, tr("Open Spotify in browser"), Act::Music(crate::music::Command::Browser));
+            ui.text(tr("Sign in to Spotify in your browser, then return here."), info, 12., 550, c.dim);
+        } else {
+            ui.icon_button(info.cut_right(27.0), '\u{E72C}', tr("Refresh"), Act::Music(crate::music::Command::Reload));
+            ui.icon_button(info.cut_right(27.0), g::RIGHT, tr("Forward"), Act::Music(crate::music::Command::Forward));
+            ui.icon_button(info.cut_right(27.0), g::LEFT, tr("Back"), Act::Music(crate::music::Command::Back));
+            ui.text(tr("Your account stays with Yandex"), info, 12.0, 550, c.dim);
+        }
         let web = sign_in_area(surface);
         ui.p.fill(web, 18.0, c.card);
         if ui.st.music_failed {
-            ui.center(tr("Could not open Yandex Music"), web.center(web.w - 20.0, 26.0).offset(0.0, -22.0), 16.0, 750, c.text);
+            ui.center(music::error(ui.st), web.center(web.w - 20.0, 26.0).offset(0.0, -22.0), 16.0, 750, c.text);
             ui.button(web.center(132.0, 34.0).offset(0.0, 20.0), None, tr("Try again"), Kind::Normal, Act::Music(crate::music::Command::Reload));
         } else {
             music::music_mark(ui, web.center(34.0, 34.0).offset(0.0, -16.0));
@@ -131,12 +148,19 @@ pub fn draw(ui: &mut Ui, step: SetupStep) {
     } else {
         // Keep navigation and the primary action visible on short/high-DPI displays.
         let content = match step {
-            Intro => intro_height(a.w) + 140.0,
+            Intro => intro_height(a.w) + 220.0,
+            Guide => practice::height(a.w),
             Appearance => look_height(ui, a.w),
             Panel => panel_height(ui),
-            Resources => resources::height(a.w),
-            Music => 366.0,
-            Windows => 392.0,
+            Resources => resources::setup_height(a.w),
+            Music => {
+                if a.w < 520. {
+                    606.
+                } else {
+                    462.
+                }
+            }
+            Windows => 458.0,
             Splash | SignIn => unreachable!(),
         };
         ui.out.body = Some((a, content));
@@ -149,8 +173,9 @@ pub fn body(ui: &mut Ui, step: SetupStep) {
         SetupStep::Intro => intro(ui, &mut area),
         SetupStep::Appearance => look(ui, &mut area),
         SetupStep::Panel => panel(ui, &mut area),
-        SetupStep::Resources => resources::draw(ui, area),
-        SetupStep::Music => yandex(ui, &mut area),
+        SetupStep::Resources => resources::setup(ui, area),
+        SetupStep::Guide => practice::draw(ui, area),
+        SetupStep::Music => services(ui, &mut area),
         SetupStep::Windows => windows(ui, &mut area),
         SetupStep::Splash | SetupStep::SignIn => {}
     }
@@ -164,10 +189,10 @@ fn intro(ui: &mut Ui, a: &mut Rect) {
     let width = a.w;
     let r = a.cut_top(intro_height(width));
     let p = &ui.p;
-    let time = ui.st.intro_started.filter(|_| ui.st.animations()).map_or(1.0, |t| (t.elapsed().as_secs_f32() / INTRO_TIME.as_secs_f32()).min(1.0));
-    let ease = |v: f32| 1.0 - (1.0 - v.clamp(0.0, 1.0)).powi(3);
-    let image = ease(time / 0.82);
-    let reveal = ease((time - 0.12) / 0.88);
+    let intro = ui.st.motion().intro();
+    let elapsed = ui.st.intro_started.map_or(intro.duration, |t| t.elapsed());
+    let image = intro.sample(elapsed.mul_f32(1.24)).0;
+    let reveal = intro.sample(elapsed.saturating_sub(intro.duration / 8).mul_f32(8. / 7.)).0;
     p.fill(r, 18.0, crate::brand::HERO);
     if let Some(b) = artwork(ui.st) {
         p.image(b, r, 18.0, image);
@@ -178,16 +203,30 @@ fn intro(ui: &mut Ui, a: &mut Rect) {
     let start = r.y + r.h * 0.19 + 10.0 * (1.0 - reveal);
     let x = r.x + if width < 480.0 { 18.0 } else { 26.0 };
     ui.text(smooth_core::APP, rect(x, start, w, 62.0), if width < 500.0 { 44.0 } else { 56.0 }, 825, Color::WHITE.alpha(reveal));
-    ui.para(tr("Choose your language, then set up the desktop. You can change any choice later."), rect(x + 2.0, start + 65.0, w - 4.0, 60.0), 15.0, rgb(0xdcdff9).alpha(reveal));
+    ui.para(tr("Try the controls, test your PC and choose a music service. You can change everything later."), rect(x + 2.0, start + 65.0, w - 4.0, 60.0), 15.0, rgb(0xdcdff9).alpha(reveal));
     a.cut_top(14.0);
 
+    for ((icon, label, step), r) in
+        [('\u{E962}', tr("Try the gestures"), SetupStep::Guide), (g::SPEED, tr("Test this PC"), SetupStep::Resources), (g::HEADPHONES, tr("Choose music"), SetupStep::Music)]
+            .into_iter()
+            .zip(a.cut_top(62.).columns(3, 8.))
+    {
+        ui.tile(r, 14., ui.c.card);
+        let mut cell = r.inset(8., 4.);
+        let ico = if r.w < 194. { cell.cut_top(25.) } else { cell.cut_left(38.) };
+        ui.p.icon(icon, ico, 18., ui.c.accent);
+        let font = (13. * cell.w / ui.p.measure(label, 13., 660).max(1.)).clamp(10., 13.);
+        ui.center(label, cell, font, 660, ui.c.text);
+        ui.spot(r, label, 14., Act::Open(What::Welcome(step)));
+    }
+    a.cut_top(13.);
     let lang = ui.st.cfg.general.language;
     ui.text(tr("Language"), a.cut_top(21.0), 12.5, 720, ui.c.dim);
     let labs = [(tr("Automatic"), Lang::Auto), ("Русский", Lang::Ru), ("English", Lang::En), ("Polski", Lang::Pl)];
     ui.segments(a.cut_top(36.0), &labs.map(|(label, value)| choice(label, lang, value, |c, v| c.general.language = v)));
     a.cut_top(8.0);
     let audio = a.cut_top(47.0);
-    toggle(ui, audio, tr("Startup sounds"), "", ui.st.cfg.general.startup_sound, Act::Set(Rc::new(|c| c.general.startup_sound ^= true)));
+    toggle(ui, audio, tr("Startup sounds"), tr("Includes quiet feedback during practice."), ui.st.cfg.general.startup_sound, Act::Set(Rc::new(|c| c.general.startup_sound ^= true)));
 }
 
 fn choice<T: Copy + PartialEq + 'static>(label: &str, current: T, value: T, set: fn(&mut smooth_core::config::Config, T)) -> (String, bool, Act) {
@@ -224,7 +263,7 @@ fn look_height(ui: &Ui, width: f32) -> f32 {
     } else if ui.st.cfg.look.glass == Glass::Liquid {
         50. + if ui.st.setup_glass { liquid_height(ui, width) } else { 0. }
     } else {
-        0.
+        46.
     };
     354. + extra + if width < COMPACT_LOOK { 68. } else { 0. }
 }
@@ -258,7 +297,8 @@ fn liquid(ui: &mut Ui, mut area: Rect) {
     ui.text(label, top, 12.5, 700, ui.c.dim);
     ui.slider(strength.inset(0.0, 2.0), look.refraction, label, Slide::Refraction);
     inner.cut_top(6.0);
-    ui.para(tr("Window refraction captures the display and hides Layers from screen recordings."), inner.cut_top(if compact { 42.0 } else { 20.0 }), 11.5, ui.c.dim);
+    let note = if look.share_glass { tr("The bar stays visible during screen sharing.") } else { tr("Window refraction captures the display and hides Layers from screen recordings.") };
+    ui.para(note, inner.cut_top(if compact { 42.0 } else { 20.0 }), 11.5, ui.c.dim);
     if let Some(message) = ui.st.liquid_warning {
         ui.para(tr(message), inner, 11.5, ui.c.warn);
     }
@@ -316,6 +356,16 @@ fn look(ui: &mut Ui, a: &mut Rect) {
         if open {
             liquid(ui, a.cut_top(liquid_height(ui, a.w)));
         }
+    } else {
+        a.cut_top(10.);
+        let note = if !ui.st.look.transparency && cfg.look.glass != Glass::Solid {
+            tr("Windows transparency is off. Your glass settings are saved.")
+        } else if cfg.look.glass == Glass::Solid {
+            tr("No blur or refraction. Animations stay on.")
+        } else {
+            tr("Live blurs what is behind; wallpaper costs less")
+        };
+        ui.para(note, a.cut_top(36.), 13., ui.c.dim);
     }
 }
 
@@ -363,70 +413,105 @@ fn panel(ui: &mut Ui, a: &mut Rect) {
     ui.para(hint, a.cut_top(36.), 12.5, c.dim);
 }
 
-fn yandex(ui: &mut Ui, a: &mut Rect) {
+fn services(ui: &mut Ui, a: &mut Rect) {
     let c = ui.c;
-    let entry = ui.st.mods.find(MUSIC);
-    let card = a.cut_top(138.0);
-    ui.p.fill_gradient(card, 18.0, &[(0.0, rgb(0x28200c)), (0.52, rgb(0x1a1618)), (1.0, rgb(0x15141d))], true);
-    ui.p.stroke(card, 18.0, 1.0, rgb(0xffcc00).alpha(0.24));
-    let mut card = card.inset(16.0, 10.0);
-    let on = entry.is_some_and(|m| m.active);
-    if card.w > 594.0 && on {
-        let mut sample = card.cut_right(208.0).center(208.0, 46.0);
-        card.cut_right(18.0);
-        ui.p.fill(sample, 23.0, rgb(0x30291f));
-        ui.p.stroke(sample, 23.0, 1.0, rgb(0xffcc00).alpha(0.25));
-        sample.cut_left(8.0);
-        music::music_mark(ui, sample.cut_left(30.0));
-        sample.cut_left(8.0);
-        for (i, h) in [7.0, 13.0, 19.0, 11.0, 7.0].into_iter().enumerate() {
-            ui.p.fill(rect(sample.right() - 40.0 + i as f32 * 5.0, sample.cy() - h / 2.0, 3.0, h), 1.5, rgb(0xffcc00).alpha(0.74));
-        }
-        sample.cut_right(49.0);
-        ui.text(tr("Your music"), sample, 13.0, 700, Color::WHITE);
-    }
-    let mut top = card.cut_top(42.0);
-    music::music_mark(ui, top.cut_left(34.0));
-    top.cut_left(9.0);
-    ui.text(tr("Yandex Music"), top, if top.w < 295.0 { 20.0 } else { 25.0 }, 800, Color::WHITE);
-    ui.para(
+    let reg = &ui.st.mods;
+    let compact = a.w < 520.;
+    heading(ui, a, tr("Music in your pill"), tr("Choose a player. You can switch later in Settings → Mods."));
+    let services = [
+        (Some(MUSIC), tr("Yandex Music"), tr("Built-in web player"), rgb(0xffcc00)),
+        (Some(SPOTIFY), "Spotify", tr("Spotifast · Premium"), rgb(0x1ed760)),
+        (None, tr("System player"), tr("Control open apps"), c.accent),
+    ];
+    let mut list = a.cut_top(if compact { 198. } else { 120. });
+    for (i, (id, name, note, tint)) in services.into_iter().enumerate() {
+        let r = if compact { list.cut_top(66.).inset(0., 3.) } else { list.columns(3, 10.)[i] };
+        let entry = id.and_then(|id| reg.find(id));
+        let on = if id.is_none() { !reg.music() } else { entry.is_some_and(|m| m.active) };
+        let unavailable = id.is_some() && entry.is_none();
+        let target = if id.is_none() { reg.find(reg.player_id()) } else { entry };
+        let act = if on { Act::None } else { target.map_or(Act::None, |m| Act::Mod(Action::Toggle(m.slot))) };
+        ui.tile(r, 17., if on { tint.alpha(if c.dark { 0.14 } else { 0.20 }) } else { c.card });
         if on {
-            tr("Open the player and choose Sign in on the Yandex page.")
-        } else if entry.is_some() {
-            tr("Enable the mod to open the player here.")
+            ui.p.stroke(r, 17., 1.5, tint);
+        }
+        let mut inner = r.inset(14., 8.);
+        let mut top = if compact { inner.cut_left(46.) } else { inner.cut_top(46.) };
+        let icon = top.cut_left(32.);
+        if id.is_some() {
+            music::service_mark(ui, icon, id == Some(SPOTIFY));
         } else {
-            tr("The bundled Yandex Music mod could not be loaded.")
-        },
-        card.cut_top(36.0),
-        13.0,
-        rgb(0xe4ddbb),
-    );
-    if on {
-        let label = tr("Open Yandex Music");
-        let width = (ui.p.measure(label, 13.0, 600) + 54.0).min(card.w);
-        let before = ui.c;
-        ui.c = Palette::new(true, rgb(0xffcc00), 0.62);
-        ui.button(card.cut_top(33.0).cut_left(width), Some(g::RIGHT), label, Kind::Primary, Act::Open(What::Welcome(SetupStep::SignIn)));
-        ui.c = before;
-    }
-    a.cut_top(13.0);
-    if let Some(m) = entry {
-        toggle(ui, a.cut_top(50.0), tr("Yandex Music in the pill"), "", on, Act::Mod(Action::Toggle(m.slot)));
-        a.cut_top(5.0);
+            ui.p.icon(g::HEADPHONES, icon, 24., c.text);
+        }
         if on {
-            for (key, label) in [("preload", "Load on hover"), ("home", "Show the star on the Home panel")] {
-                let note = if key == "preload" { resources::preload_note(ui.st) } else { "" };
-                toggle(ui, a.cut_top(50.0), tr(label), note, m.option(key), Act::Mod(Action::Option(m.slot, key.into())));
-                a.cut_top(5.0);
-            }
+            let check = rect(r.right() - 34., r.y + 12., 20., 20.);
+            ui.p.fill(check, 10., tint);
+            ui.p.icon(g::CHECK, check, 11., if id.is_some() { Color::BLACK } else { c.on_accent });
+        }
+        if compact {
+            inner.cut_right(24.);
+        }
+        let font = (17. * inner.w / ui.p.measure(name, 17., 760).max(1.)).clamp(11., 17.);
+        ui.text(name, inner.cut_top(25.), font, 760, c.text);
+        let note = if unavailable { tr("Unavailable") } else { note };
+        ui.para(note, inner, 12., c.dim);
+        let spot = ui.spot(r, name, 17., act);
+        spot.role = Role::Radio(on);
+        spot.detail = note.into();
+    }
+    a.cut_top(13.);
+    let Some(m) = reg.find(reg.player_id()).filter(|m| m.active) else {
+        ui.para(tr("Start audio in any Windows media app. Click its cover in the pill to control playback."), a.cut_top(74.).inset(4., 4.), 14., c.dim);
+        return;
+    };
+    let spotify = reg.spotify();
+    let ink = rgb(if spotify { 0x1ed760 } else { 0xffcc00 });
+    let card = a.cut_top(if compact { 142. } else { 112. });
+    let base = rgb(0x13141a);
+    ui.p.fill_gradient(card, 18., &[(0., base.mix(ink, 0.12)), (1., base)], true);
+    let mut inner = card.inset(16., 10.);
+    let label = if spotify { tr("Open Spotifast") } else { tr("Open Yandex Music") };
+    let text = if spotify {
+        tr("Spotifast opens inside Layers. First sign-in needs a Spotify Client ID and a browser. Playback requires Premium.")
+    } else {
+        tr("Open the player and choose Sign in on the Yandex page.")
+    };
+    ui.para(text, inner.cut_top(if compact { 78. } else { 46. }), 13.5, Color::WHITE);
+    let mut row = inner.cut_top(36.);
+    let button = if spotify { row.cut_left((ui.p.measure(label, 13., 600) + 54.).min(row.w - 42.)) } else { row.cut_left((ui.p.measure(label, 13., 600) + 54.).min(row.w)) };
+    ui.c = Palette::new(true, ink, 0.62);
+    ui.button(button, Some(g::RIGHT), label, Kind::Primary, Act::Open(What::Welcome(SetupStep::SignIn)));
+    if spotify {
+        row.cut_left(6.);
+        if row.w < 200. {
+            ui.icon_button(row.cut_left(36.), g::GLOBE, tr("Open Spotify in browser"), Act::Music(crate::music::Command::Browser));
+        } else {
+            ui.button(row.cut_left(234.), Some(g::GLOBE), tr("Open Spotify in browser"), Kind::Normal, Act::Music(crate::music::Command::Browser));
         }
     }
-    ui.para(tr("You can continue setup without signing in. The player remembers your account."), a.cut_top(42.0).inset(5.0, 2.0), 12.5, c.dim);
+    ui.c = c;
+    a.cut_top(9.);
+    if !spotify {
+        toggle(ui, a.cut_top(47.), tr("Load on hover"), resources::preload_note(ui.st), m.option("preload"), Act::Mod(Action::Option(m.slot, "preload".into())));
+        a.cut_top(6.);
+    }
+    toggle(ui, a.cut_top(47.), tr("Show player on Today"), "", m.option("home"), Act::Mod(Action::Option(m.slot, "home".into())));
+    a.cut_top(9.);
+    ui.para(tr("Sign-in is optional. Switching players stops the previous one."), a.cut_top(37.), 12., c.dim);
 }
 
 fn windows(ui: &mut Ui, a: &mut Rect) {
     let g = &ui.st.cfg.general;
     heading(ui, a, tr("How Layers works with Windows"), tr("Choose how the panel fits into your desktop."));
+    let r = a.cut_top(58.);
+    ui.tile(r, 16., ui.c.accent.alpha(0.11));
+    let mut line = r.inset(14., 0.);
+    ui.p.icon(g::CHECK, line.cut_left(28.), 16., ui.c.accent);
+    let player = if ui.st.mods.music() { music::name(ui.st) } else { tr("System player") };
+    let bar = ui.st.edited_bar();
+    let summary = format!("{}   ·   {} px   ·   {}", resources::label(g.resource_mode), bar.height, player);
+    ui.text(&summary, line, 14., 680, ui.c.text);
+    a.cut_top(8.);
     for (label, note, on, act) in [
         (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
         (tr("Windows key"), tr("Press Win to open Start in Layers."), g.win_key, Act::Set(Rc::new(|c| c.general.win_key ^= true))),

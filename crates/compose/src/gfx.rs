@@ -26,6 +26,7 @@ pub struct Gfx {
     pub(crate) liquid_gpu: RefCell<std::rc::Weak<crate::liquid::Gpu>>,
     // The setup miniature shares Direct2D's own device, including on WARP.
     preview_gpu: RefCell<Option<Rc<crate::liquid::Gpu>>>,
+    ray_preview: RefCell<Option<Result<Rc<crate::liquid::Gpu>>>>,
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
@@ -66,6 +67,7 @@ impl Gfx {
                 surfaces,
                 liquid_gpu: RefCell::default(),
                 preview_gpu: RefCell::default(),
+                ray_preview: RefCell::default(),
                 generation: Cell::new(1),
             }))
         }
@@ -86,6 +88,18 @@ impl Gfx {
         *slot = Some(gpu.clone());
         Ok(gpu)
     }
+    pub(crate) fn ray_preview(&self, enabled: bool) -> Option<Rc<crate::liquid::Gpu>> {
+        let mut slot = self.ray_preview.borrow_mut();
+        if !enabled {
+            slot.take();
+            return None;
+        }
+        if let Some(live) = self.liquid_gpu.borrow().upgrade() {
+            return Some(live);
+        }
+        // Headless renders and the welcome screen can precede the live panes.
+        slot.get_or_insert_with(|| crate::liquid::Gpu::hardware_preview().map(Rc::new)).as_ref().ok().cloned()
+    }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
         unsafe {
@@ -97,6 +111,7 @@ impl Gfx {
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
                 self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
                 self.preview_gpu.take();
+                self.ray_preview.take();
                 *self.d3d.borrow_mut() = d3d;
                 *self.device.borrow_mut() = device;
                 Ok(())
@@ -110,6 +125,7 @@ impl Gfx {
     /// Give back memory kept for speed; called when nothing is open.
     pub fn trim(&self) {
         self.preview_gpu.take();
+        self.ray_preview.take();
         unsafe {
             self.device.borrow().ClearResources(0);
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {

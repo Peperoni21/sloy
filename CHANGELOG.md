@@ -2,7 +2,76 @@
 
 Each version below supplies the release notes for Layers.
 
+## 1.7.0
+
+### Mod Center
+
+- Browse Window tools, Stopwatch and Counter offline. Use `>mods` to open the gallery or `>mods windows` to preview six window actions.
+- Inspect one ZIP before installing. Enable separately and grant only the reviewed version access.
+- Compare versions, roll back files and settings, restore a removed mod and recover an interrupted replacement. Manual and bundled packages stay protected.
+
+### Motion and glass
+
+- Panels keep their momentum when you change direction. Buttons respond sooner, icons settle with a smaller bounce, and switches and tab markers slide to their new positions.
+- The gallery and installed list use distinct icons, with placement and permissions on a separate line. Quick Settings and the active app now have clearer highlights.
+- The optional rtx (Beta) effect follows clicks and joins between capsules. Unchanged optical paths can be reused while the background updates.
+- Fixed a first-launch race that could close the music panel while Windows was embedding Spotifast.
+
+### Центр модов
+
+- Добавлены офлайн-галерея с «Окнами», «Секундомером» и «Счётчиком», поиск `>моды` и предпросмотр команд.
+- ZIP проверяется до установки. Включение и согласие на доступ отделены от установки.
+- Поддерживаются сравнение версий, откат с настройками, восстановление после удаления и прерванной замены. Центр сохраняет ручные и встроенные пакеты.
+
+### Движение и стекло
+
+- При смене направления панель сохраняет скорость. Кнопки быстрее реагируют на нажатие, значки мягче приземляются, переключатели и указатель вкладки плавно меняют положение.
+- В галерее и списке установленных модов появились значки. Размещение и права вынесены в отдельную строку. Активное приложение и выбранные быстрые настройки стали заметнее.
+- В режиме rtx (Beta) отражение повторяет изгиб стекла при нажатии и соединении капсул. При обновлении фона Layers повторно использует неизменившиеся траектории лучей.
+- Исправлено преждевременное закрытие музыкальной панели при первом встраивании окна Spotifast.
+
+## 1.6.0
+
+- Pick a Windows media session from Today or the mini player. Each transport command stays with the session you selected.
+- Choose Alt+Space or Ctrl+Shift+Space for quick search. Layers shows which shortcut is active if the replacement is busy.
+- Use the mixer or the optional microphone tile to mute the Windows communications input. Existing layouts keep this tile hidden.
+- Check Bluetooth battery levels in all three Quick settings layouts. Optional threshold alerts appear in the pill. Try `>players`, `>microphone` and `>charge`.
+
+### Русский
+
+- Выбирайте плеер в «Сегодня» или мини-плеере. Кнопки воспроизведения управляют выбранным сеансом Windows.
+- Для быстрого поиска доступны Alt+Space и Ctrl+Shift+Space. Если новое сочетание занято, видно, какое осталось активным.
+- Отключайте микрофон для связи через микшер или плитку. После обновления плитка скрыта.
+- Смотрите заряд Bluetooth-устройств во всех трёх видах Win+A. Включайте предупреждения при снижении заряда. Новые команды поиска `>плееры`, `>микрофон` и `>заряд` открывают нужную панель.
+
+## 1.5.0
+
+- In **Settings → Start and search**, enable **Quick search with Alt+Space**. Turn it off to release the window menu shortcut. The magnifying glass in Start and **Open quick search** work even when another app owns Alt+Space. Try `ыеуфь` for Steam, `@project` for windows, `>sound` for commands and `timer 15` for a 15-minute timer. Esc clears the query, then closes the panel.
+- Hold one pinned app over another until the outline appears, release, type a folder name and press Enter. Drop more apps onto the folder. Use right-click or Shift+F10 and **Ungroup** to restore the individual tiles.
+- Under **Settings → Bar → Behaviour**, enable **Show windows when dragging files**. Hold a file over an app icon, then over a preview if needed. Release on the document itself. Esc cancels the gesture. Disable the option to restore the previous drop behaviour.
+
+### Русский
+
+- Включите **Настройки → Пуск и поиск → Быстрый поиск по Alt+Space**. Чтобы вернуть сочетание системному меню окна, выключите эту настройку. Лупа в «Пуске» и **Открыть быстрый поиск** доступны и при занятом сочетании. Попробуйте `ыеуфь` для Steam, `@проект` для окон, `>звук` для команд и `таймер 15` для отсчёта 15 минут. Esc очищает поле, следующее нажатие закрывает поиск.
+- Задержите закреплённое приложение над другим до появления рамки, отпустите, введите имя папки и нажмите Enter. Перетащите на папку ещё одно приложение. Для возврата отдельных значков откройте меню папки правой кнопкой или Shift+F10 и выберите **Разгруппировать**.
+- Включите **Настройки → Панель задач → Поведение → Показывать окна при переносе файлов**. Задержите файл над значком, затем над нужной миниатюрой. Отпустите файл в самом документе. Esc отменяет перенос. Выключение настройки возвращает прежнее поведение.
+
+## 1.4.0
+
+- Desktop Duplication can capture the detached music pill and the app row into separate textures. Each crop tracks damage and refreshes its own blur.
+- Enable **Settings → Appearance → Glass → Ultra glass** for a reflection that picks up colour from the background along curved edges. Turn it off to restore the previous optics. The choice applies to Layers and Smooth.
+- A moving highlight can update part of a stationary lens surface. The text and icons retain their native resolution.
+
+### Русский
+
+- При разнесённых по экрану капсуле и панели захват DXGI обновляет отдельные области. Каждая область хранит свой фон и размытие.
+- Включите **Настройки → Внешний вид → Стекло → Стекло Ultra**, чтобы увидеть цветной отблеск на изгибах кромки. Выключите переключатель, чтобы вернуться к прежней оптике. Выбор действует для Layers и Smooth.
+- При движении блика по неподвижной панели оболочка может обновить только часть поверхности линзы. Текст и значки сохраняют штатное разрешение.
+
 ## 1.3.0
+
+- Open Spotify through Spotifast in the music pill. Choose between Spotify, Yandex Music and Windows media controls in setup.
+- Try gestures on a practice desktop and get a resource mode recommendation from a short test on your PC.
 
 - Keep music, timers and alerts above the desktop while the app bar hides. Choose the top centre or drag the pill into place with the middle mouse button.
 - Choose Classic, Compact or Tiles for Win+A on each display. Reorder quick actions, resize tiles and add shortcuts to enabled mods.
@@ -11,6 +80,8 @@ Each version below supplies the release notes for Layers.
 
 ### Русский
 
+- Открывайте Spotify через Spotifast прямо в капсуле. В мастере можно выбрать Spotify, Яндекс Музыку или управление плеером Windows.
+- Попробуйте жесты на макете рабочего стола и проверьте, какой режим подходит вашему компьютеру.
 - Вынесите капсулу с музыкой, таймером и уведомлениями наверх. Она может оставаться на экране, когда панель приложений скрыта.
 - Выберите классическое, компактное или плиточное меню Win+A для каждого экрана. Меняйте порядок и ширину плиток, добавляйте ярлыки включённых модов.
 - Примерьте «Оригинал», «Кристалл», «Иней» или «Фокус» сразу для всех экранов. После применения можно вернуть прежнее оформление, сохранив остальные изменения.

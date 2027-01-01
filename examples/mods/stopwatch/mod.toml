@@ -1,0 +1,8 @@
+api = 1
+id = "stopwatch"
+name = "Секундомер"
+description = "Засекайте время и отмечайте круги. Выключение мода или выход из Layers сбрасывает отсчёт."
+version = "1.0.0"
+placement = "right"
+panel = "native"
+interval_ms = 1000

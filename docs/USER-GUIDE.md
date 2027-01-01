@@ -1,18 +1,33 @@
-# Layers 1.3 for Windows 11
+# Layers 1.7.0 for Windows 11
 
 [English README](../README.md) · [Русский README](README.ru.md)
 
 ![Layers appearance settings, player, quick controls and taskbar](images/layers-desktop.jpg)
 
-Layers is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](LIQUID-GLASS.md), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
+Layers is a native Windows 11 shell based on [Smooth](https://github.com/fursonek/smooth). It can replace the taskbar, Start, Alt+Tab and Quick Settings. This build includes [Liquid Glass](LIQUID-GLASS.md), [Spotify via Spotifast](#spotify-in-the-music-pill), a [Yandex Music](../YANDEX-MUSIC.md) player, and a [DeepL translator](../mods/deepl) using Microsoft Edge WebView2.
 
 > Download the [Windows 11 x64 release](https://github.com/liqbyte/Layers/releases/latest) and extract the entire archive. Run `layers.exe --try` to keep the Windows taskbar and shortcuts active while you explore Layers.
+
+## Sound and devices in 1.6
+
+1. Open **Settings → Start and search → Quick search from the keyboard**. Choose **Alt+Space** or **Ctrl+Shift+Space**. The first takes over the window menu shortcut. If registration fails, check **Active shortcut**, choose another combination or press **Retry**. Turn the switch off to release the keys. New profiles start with it off. Start also has a search button.
+2. Type `>players` or use **Choose player** in Today or the mini player. Select a row to keep controlling that Windows session across track changes. **Next player** cycles through sessions. **Automatic · Windows choice** follows Windows again. Closing the session or restarting Layers restores Automatic. Apps without Windows media controls may be absent or reject a command. The volume slider can cover an entire app. Choosing a session leaves your Yandex Music or Spotify mod unchanged.
+3. Type `>microphone` or open **Win+A → Sound → Communications microphone**. Press **Mute microphone** or **Unmute microphone** to change the default communications input. Wait for confirmation. Apps using other inputs can still pick up sound. The privacy indicator reports access independently. The new tile is last under **More** on a fresh profile. Upgrades keep it hidden on each display. Use **Quick settings → Quick actions** to show or move it.
+4. Type `>charge` or click the battery summary in **Win+A**. Connected devices show a percentage when Windows provides one. Under **Today → Notifications**, turn **Low Bluetooth battery** on or off and choose 10, 20 or 30%. Alerts start off with 20% selected. The first reading sets a baseline. A drop to or below the threshold can alert once. A rise to five points above it arms the next alert. Drivers that omit events may only refresh when you open Quick settings or Bluetooth, reconnect or resume.
+
+The search commands open panels. Use a separate press to change a setting. `>sound` still opens Windows sound settings.
+
+## Search, Start folders and file dragging
+
+- Try `ыеуфь` for Steam, `@project` for windows, `>sound` for commands and `timer 15` for a 15-minute timer. Esc clears the query, then closes the panel.
+- Hold one pinned app over another until the outline appears, release, type a folder name and press Enter. Drop more apps onto the folder. Use right-click or Shift+F10 and **Ungroup** to restore the individual tiles.
+- Under **Settings → Bar → Behaviour**, enable **Show windows when dragging files**. Hold a file over an app icon, then over a preview if needed. Release on the document itself. Esc cancels the gesture. Disable the option to restore the previous drop behaviour.
 
 ## Find a setting
 
 Open **Settings → Overview** to see current values and jump to bar size, appearance, quick settings, displays, startup or shortcuts. Press **Ctrl + F** to search across sections. Each result shows its location. Press **Enter** to open the first match.
 
-**Overview → Run setup** starts the six-step wizard. Choose a language and theme, preview a bar size for each display, select a resource mode, optionally sign in to Yandex Music and choose Windows integration. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Capsules**. Upgrading preserves existing choices.
+**Overview → Run setup** starts the seven-step wizard. Choose your language, practice the controls, test the rendering mode, pick a theme, preview bar sizes, select a player and set Windows integration. In the practice desktop, hold down the mouse wheel and drag Focus. Click the speaker for Quick settings, right-click it for the mixer and click the clock for Today. Selecting a hint demonstrates the action. Turn off startup sounds on the first page to silence the practice cues. The Windows key and Alt+Tab have separate switches. Fresh profiles start quietly with the disk, memory, CPU and AI indicators hidden. Enable those under **Bar → Capsules**. Upgrading preserves existing choices.
 
 ## Move music away from the bar
 
@@ -34,7 +49,7 @@ Choose **Appearance → Style** and select **Original**, **Crystal**, **Frost** 
 
 ## Choose a resource mode
 
-Use step 4 of setup or **Settings → Graphics and performance**. New profiles start in **Balanced**. An existing profile without a saved choice keeps **Quality**.
+Use step 3 of setup or **Settings → Graphics and performance**. New profiles start in **Balanced**. An existing profile without a saved choice keeps **Quality**.
 
 | Mode | Rendering | Bar counters | WebView2 preload |
 |---|---|---|---|
@@ -45,7 +60,17 @@ Use step 4 of setup or **Settings → Graphics and performance**. New profiles s
 
 Lower display and manual rates still apply. The two lighter modes temporarily override your selected material. Changing back restores your optics. Windows transparency and reduced-motion preferences take priority. A mod must allow preloading. Opening a web panel on the first click may take longer. Detailed system widgets refresh once a second in every mode.
 
-Choose a mode, allow one second for it to settle and move the pointer across the bar for three seconds. Compare the same gesture with the same windows open. The cards show average GPU and CPU utilization, dedicated VRAM, private memory, content redraws per second and the 95th percentile of CPU time to prepare a redraw. Static content can read 0 FPS while Windows continues to composite the scene. The sample includes Layers, mod workers and their WebView2 processes. Missing GPU counters appear as a dash. If processes enter or leave during measurement, retry after they settle. Leaving the page clears the measurements.
+Setup automatically measures redraws for three seconds after a brief warm-up. It combines CPU thread count, physical memory, power status and the current mode’s sample to suggest a mode. The recommendation is optional. Select a card to apply and retest, or continue with the current setting.
+
+For a detailed comparison in Settings, choose a mode, allow one second for it to settle and move the pointer across the bar for three seconds. Compare the same gesture with the same windows open. The cards show average GPU and CPU utilization, dedicated VRAM, private memory, content redraws per second and the 95th percentile of CPU time to prepare a redraw. Static content can read 0 FPS while Windows continues to composite the scene. The sample includes Layers, mod workers and their WebView2 processes. Missing GPU counters appear as a dash. If processes enter or leave during measurement, retry after they settle. Leaving the page clears the measurements.
+
+## Spotify in the music pill
+
+Choose **Spotify** on the Music page in setup or enable **Spotify · Spotifast** in **Settings → Mods**. Click the green icon in the pill to open the native [Spotifast](https://github.com/crmne/spotifast) client inside Layers. Closing the panel keeps the client running. Reopening it brings back the same window. Choosing Yandex Music or disabling the Spotify mod ends this client session. Turn off both built-in players to keep only Windows media controls.
+
+1. Choose **Open Spotifast**. To obtain your Client ID, register an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard) with Web API enabled and the exact redirect URI `http://127.0.0.1:8989/login`. Registration and playback require Spotify Premium.
+2. Paste the Client ID into Spotifast and approve access in your browser. You can reopen the panel from the pill after returning to Layers.
+3. For local listening, choose playback on this computer in Spotifast’s device menu and complete its separate approval. See [Spotifast’s instructions](https://github.com/crmne/spotifast#start-listening).
 
 ## Customize the bar
 
@@ -88,7 +113,7 @@ Hover over a player on the bar to play, pause or skip tracks from its window pre
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Today → Contents → Music*
 to hide these controls.
 
-In **Settings → Bar → Capsule controls → Music in the pill**, choose the Yandex Music star, cover, title and artist, and equalizer separately.
+In **Settings → Bar → Capsule controls → Music in the pill**, choose the Yandex Music star or Spotify icon, cover, title and artist, and equalizer separately.
 Turn off **Current track** to hide all three track details together. Click the cover to open the mini player, or click the
 equalizer when the cover is hidden. Click the track title to open Today.
 In *Settings → Appearance*, choose a theme, material and accent. Select *Side by side* to use the player and
@@ -97,6 +122,10 @@ has room for 1232 × 690 logical pixels at the current scale.
 
 Choose **Liquid Glass** as the material. **Layers** is the default preset. **Smooth** adds a clear rim, a frosted centre and adjustable colour fringing.
 For spring motion on Layers panels, select **Smooth** and **Springy**. Set **Stretch** to control the rebound. The presets and optical controls are also available through **Search settings**.
+
+Under **Appearance → Glass**, try **rtx (Beta)** with Liquid Glass on a DXR 1.1 GPU. Press near the curved edge of a capsule to see the reflection follow the indentation. **Ultra glass** works independently. If hardware tracing is unavailable, Layers keeps the selected standard optics. You can turn tracing off to reduce GPU work.
+
+Under **Appearance → Motion**, **Speed** adjusts the duration of panel, hover and selection changes. **Glass frame rate** controls how often the glass is drawn. Select **Calm** to remove the bounce or turn off **Interface animations** for immediate changes. Layers also honours the Windows animation setting.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
@@ -164,7 +193,7 @@ and values for screen readers, and no movement when Windows is told to show no a
 
 Each of these can be handed back to Windows in the settings.
 
-Start and search float in the centre. Turn on *Settings → Bar → Behaviour → Floating panels* to float quick settings, Yandex Music and other panels without moving the bar icons.
+Start and search float in the centre. Turn on *Settings → Bar → Behaviour → Floating panels* to float quick settings, the music player and other panels without moving the bar icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
 Under *Settings → Bar → Displays*, choose the monitors that show the bar. With a bar on every screen, *Open apps* below it chooses
@@ -188,7 +217,7 @@ Extract the full Layers package. Keep `mods` beside `layers.exe` and include `We
 
 **Settings → Mods** lets you toggle a package, change its options, review permissions and load new packages. See the [API guide](MODS.en.md), [editor types](smooth-mod.d.ts), [examples](../examples/mods) and [agent instructions](../AGENTS.md). Pass the folder path to `layers.exe --check-mods <folder>` to validate its packages without running their code.
 
-The first launch opens a setup wizard with a desktop preview, a Yandex Music sign-in screen and Windows integration choices. Open **Settings → General → Startup and Windows → Setup wizard** to run it again. The same page has the sound switch.
+The first launch opens a setup wizard with a desktop preview, an optional player sign-in screen and Windows integration choices. Open **Settings → General → Startup and Windows → Setup wizard** to run it again. The same page has the sound switch.
 
 ```
 layers.exe              start Layers
@@ -211,7 +240,7 @@ Under **Settings → About**, choose **Update now** to restart with the new vers
 
 Only approve a helper EXE if you trust its author. Approved helpers run with your Windows account permissions. Sites in third-party mods use separate WebView2 profiles. See [permissions](MODS.md) for what each mod can access.
 
-The player can load music.yandex.ru on hover and stores its WebView2 sign-in data in the YandexMusic profile folder. You can turn preloading off in **Settings → Mods**. Other online features use these services when configured.
+Spotifast starts on demand and uses a separate portable folder named `Spotifast` inside the Layers profile. Yandex Music can load music.yandex.ru on hover and stores its WebView2 sign-in data in the YandexMusic profile folder. You can turn preloading off in **Settings → Mods**. Other online features use these services when configured.
 
 | | |
 |---|---|
@@ -270,3 +299,22 @@ The program is free software under the [GNU GPL, version 3](../LICENSE). `motion
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
 Layers is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+
+## Mod Center in 1.7
+
+Press **Alt+Space**, type `>mods windows`, then open **Window tools**. You can also use **Settings → Mods → Gallery**. Inspect the six-button preview, select **Install**, then **Enable**. Read the prompt and choose **Allow and enable**. Select an application, click the new capsule to the right of your apps, check the window title and choose **Left half**.
+
+Layers ships with Focus, Yandex Music, Spotify via Spotifast and DeepL. The offline gallery offers Window tools, Stopwatch and Counter separately. The website example is for developers. The gallery needs no examples folder, account or network. A preview never runs the mod.
+
+To share one mod, run this from a release folder with a fresh ZIP filename.
+
+```powershell
+Compress-Archive -LiteralPath ./examples/mods/window-tools -DestinationPath ./window-tools.zip
+./layers.exe --check-mods ./examples/mods
+```
+
+Choose **Install from ZIP…** and review the files, version, destination and permissions. A matching SHA-256 helps compare content. It does not identify the author. A helper runs with your Windows account permissions. Use only a supplier you trust.
+
+For an update, choose the new ZIP with the same ID, review changes and confirm. Open **Installed → Details → Return to version** to restore the previous files and compatible options. Both operations leave the mod disabled. **Disable** stops the mod and keeps its files and approval. **Revoke** also clears its approval. **Remove from installed** moves a verified package to **Recently removed** in the profile's ModLibrary. Restoring requires a fresh decision. **Delete backup** discards the verified snapshot. Browser profiles and sign-in data stay separate.
+
+For manual development, use **Open folder**, copy a directory named after its ID, then select **Refresh list**. Manual copies, locally modified folders and the four bundled IDs are outside automatic replacement and removal.

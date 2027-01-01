@@ -13,6 +13,9 @@ gpu-timing = []
 [dependencies]
 smooth-shapes.workspace = true
 smooth-motion.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D12"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D_Fxc"] }

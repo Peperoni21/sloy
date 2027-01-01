@@ -1,14 +1,10 @@
 use super::*;
 use crate::{Backdrop, GlassStyle};
 use smooth_shapes::color::rgb;
-use windows::Win32::System::WinRT::*;
 
 #[test]
 fn resource_trim_releases_only_the_setup_preview_pipeline() -> Result<()> {
-    let _queue = unsafe {
-        RoInitialize(RO_INIT_SINGLETHREADED)?;
-        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
-    };
+    let _queue = crate::test_dispatcher()?;
     let gfx = Gfx::new()?;
     let weak = Rc::downgrade(&gfx.preview_gpu()?);
     assert!(weak.upgrade().is_some(), "reuse the preview while settings are open");
@@ -93,10 +89,7 @@ fn smooth_preset_has_its_own_blur_and_fringe() -> Result<()> {
 
 #[test]
 fn liquid_neck_releases_after_the_panel_lands_then_sleeps() -> Result<()> {
-    let _queue = unsafe {
-        RoInitialize(RO_INIT_SINGLETHREADED)?;
-        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
-    };
+    let _queue = crate::test_dispatcher()?;
     let gfx = Gfx::new()?;
     let pal = Palette::new(true, rgb(0x4477ff), 0.62);
     let mut scene = Liquid::new(&gfx, &Bitmap::new(32, 24, [36, 48, 96, 255].repeat(32 * 24)), 640, 480)?;
@@ -801,10 +794,7 @@ fn check_light_motion(scene: &mut Liquid, pane: &Glass, palette: &Palette) -> Re
 
 #[test]
 fn refracts_a_stripe_and_can_restore_the_native_brush() -> Result<()> {
-    let _queue = unsafe {
-        RoInitialize(RO_INIT_SINGLETHREADED)?;
-        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
-    };
+    let _queue = crate::test_dispatcher()?;
     let gfx = Gfx::new()?;
     let pal = Palette::new(true, rgb(0x4477ff), 0.50);
     let shape = Shape { rect: rect(32., 28., 160., 64.), radius: 28. };
@@ -870,7 +860,7 @@ fn refracts_a_stripe_and_can_restore_the_native_brush() -> Result<()> {
 
     // An unavailable monitor never captures the user's screen. It exercises
     // the same fallback and scheduling path as a lost duplication session.
-    scene.configure(&wall(false), Some((0, 0)))?;
+    scene.configure(&wall(false), Some(Capture::Duplicate { monitor: 0, show: 0 }))?;
     let now = Instant::now().max(pane.settles_at());
     let retry = now + Duration::from_millis(300);
     assert_eq!(scene.tick(now, 1., &pal, None, [&pane].into_iter())?, Some(retry));
@@ -879,5 +869,41 @@ fn refracts_a_stripe_and_can_restore_the_native_brush() -> Result<()> {
     assert_eq!(scene.tick(retry, 1., &pal, None, [&pane].into_iter())?, Some(retry + Duration::from_secs(1)));
     scene.configure(&wall(false), None)?;
     assert!(!scene.live_unavailable());
+    Ok(())
+}
+
+#[test]
+fn ultra_reflects_the_facing_colour_and_leaves_the_label_in_focus() -> Result<()> {
+    let bench = Bench::new()?;
+    for scale in [1., 1.5, 2.] {
+        let sample = bench.pill(scale, |x, y| {
+            if (-28.0..-5.0).contains(&x) {
+                0xff4141
+            } else if (x + y).rem_euclid(8.) < 4. {
+                0x555555
+            } else {
+                0x202020
+            }
+        })?;
+        for smooth in [true, false] {
+            let mut pal = Palette::new(true, rgb(0x4477ff), 0.62);
+            pal.optics.smooth = smooth;
+            pal.optics.fringe = 0.;
+            pal.optics.blur = 0.;
+            let xy = Some((32. * scale, 56. * scale));
+            let base = sample.render(&pal, 0.65, xy)?;
+            pal.optics.ultra = true;
+            let ultra = sample.render(&pal, 0.65, xy)?;
+            assert_eq!(ultra.bgra, sample.render(&pal, 0.65, xy)?.bgra, "static glass drifted");
+            let index = |x: f32, y: f32| ((y.mul_add(scale, 0.) as u32 * ultra.w + (x * scale) as u32) * 4) as usize;
+            let k = index(1.5, 24.);
+            let redness = |im: &Bitmap| im.bgra[k + 2] as i32 - im.bgra[k + 1] as i32;
+            assert!(redness(&ultra) > redness(&base) + 8, "weak facing reflection smooth={smooth} scale={scale}");
+            for x in 72..168 {
+                let k = index(x as f32, 24.);
+                assert_eq!(&base.bgra[k..k + 4], &ultra.bgra[k..k + 4], "label area changed");
+            }
+        }
+    }
     Ok(())
 }

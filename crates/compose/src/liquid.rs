@@ -1,8 +1,10 @@
 //! Each monitor owns its backdrop and optional capture. All monitors share a
 //! pipeline. Pane surfaces stay in the compositor between changes.
+mod filtered;
 mod gpu;
 mod joins;
 mod live;
+mod rtx;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +25,37 @@ use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TY
 /// Compile the lens and blur shaders once on the wallpaper worker.
 pub fn prepare() {
     gpu::prepare();
+}
+
+/// Per-thread counters for the opt-in graphics measurement build.
+#[cfg(feature = "gpu-timing")]
+#[derive(Clone, Copy, Default)]
+pub struct Work {
+    pub copied: u64,
+    pub rtx_dispatches: u64,
+    /// CPU-to-GPU transfer from the asynchronous Magnification worker.
+    pub uploaded: u64,
+    pub top: u64,
+    pub bottom: u64,
+    pub mips: u64,
+    pub blurs: u64,
+    pub drawn: u64,
+    pub resizes: u64,
+}
+
+#[cfg(feature = "gpu-timing")]
+thread_local! { static WORK: std::cell::Cell<Work> = Default::default(); }
+
+#[cfg(feature = "gpu-timing")]
+fn count(f: impl FnOnce(&mut Work)) {
+    let mut work = WORK.get();
+    f(&mut work);
+    WORK.set(work);
+}
+
+#[cfg(feature = "gpu-timing")]
+pub fn take_work() -> Work {
+    WORK.take()
 }
 
 struct CaptureTiming {
@@ -49,6 +82,27 @@ impl CaptureTiming {
     }
 }
 
+/// Only the DXGI path changes the visibility of the window in other recorders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    Duplicate { monitor: isize, show: isize },
+    Filtered { show: isize },
+}
+
+enum Source {
+    Duplicate(Desktop),
+    Filtered(filtered::Filtered),
+}
+
+impl Source {
+    fn image(&self, area: Option<Rect>) -> Option<&Texture> {
+        match self {
+            Self::Duplicate(d) => d.images.iter().flatten().find(|t| area.is_none_or(|r| live::covers(t.rect, r))),
+            Self::Filtered(d) => d.image.as_ref().filter(|t| area.is_none_or(|r| live::covers(t.rect, r))),
+        }
+    }
+}
+
 pub struct Liquid {
     gpu: Rc<Gpu>,
     screen: Rect,
@@ -63,8 +117,8 @@ pub struct Liquid {
     light_grace: Option<Instant>,
     next_light: Instant,
     last_light: Instant,
-    request: Option<(isize, isize)>,
-    desktop: Option<Desktop>,
+    request: Option<Capture>,
+    desktop: Option<Source>,
     capture_timing: CaptureTiming,
     frame: Duration,
     next_motion: Option<Instant>,
@@ -132,7 +186,7 @@ impl Liquid {
     }
 
     /// Keep the device when the theme, tint or desktop picture changes.
-    pub fn configure(&mut self, bitmap: &Rc<Bitmap>, desktop: Option<(isize, isize)>) -> Result<()> {
+    pub fn configure(&mut self, bitmap: &Rc<Bitmap>, desktop: Option<Capture>) -> Result<()> {
         if !Rc::ptr_eq(bitmap, &self.bitmap) {
             self.wall = self.gpu.upload(bitmap, self.screen)?;
             self.bitmap = bitmap.clone();
@@ -143,6 +197,24 @@ impl Liquid {
         }
         self.revision += 1;
         Ok(())
+    }
+
+    #[cfg(feature = "gpu-timing")]
+    pub fn capture_ready(&self) -> bool {
+        self.capture_textures() != 0
+    }
+
+    #[cfg(feature = "gpu-timing")]
+    pub fn capture_textures(&self) -> usize {
+        match self.desktop.as_ref() {
+            Some(Source::Duplicate(d)) => d.images.iter().flatten().count(),
+            Some(Source::Filtered(d)) => usize::from(d.image.is_some()),
+            None => 0,
+        }
+    }
+
+    pub fn rtx_unavailable(&self) -> bool {
+        self.optics.rtx && self.gpu.ray_unavailable()
     }
 
     pub fn live_unavailable(&self) -> bool {
@@ -177,16 +249,26 @@ impl Liquid {
         captured
     }
 
-    fn capture(&mut self, now: Instant, area: Rect, moving: bool) -> Result<()> {
-        let Some((monitor, show)) = self.request else { return Ok(()) };
+    fn capture(&mut self, now: Instant, areas: &[Rect], moving: bool) -> Result<()> {
+        let Some(request) = self.request else { return Ok(()) };
         let desktop = match &mut self.desktop {
             Some(d) => d,
-            None => self.desktop.insert(Desktop::open(&self.gpu, monitor, show, self.screen)?),
+            None => self.desktop.insert(match request {
+                Capture::Duplicate { monitor, show } => Source::Duplicate(Desktop::open(&self.gpu, monitor, show, self.screen)?),
+                Capture::Filtered { show } => Source::Filtered(filtered::Filtered::open(show, self.screen)?),
+            }),
         };
-        let changed = desktop.update(&self.gpu, area, moving)?;
-        if changed {
-            self.revision += 1;
-        }
+        let changed = match desktop {
+            Source::Duplicate(d) => d.update(&self.gpu, areas, moving)?,
+            Source::Filtered(d) => match d.update(&self.gpu, areas[0], moving)? {
+                Some(changed) => changed,
+                None => {
+                    // The worker is sampling the requested crop. Leave the UI thread free.
+                    self.capture_timing.next = now + Duration::from_millis(8);
+                    return Ok(());
+                }
+            },
+        };
         // Never block the UI for a new frame. Back off on a still desktop.
         self.capture_timing.frame(now, changed, moving);
         Ok(())
@@ -245,11 +327,13 @@ impl Liquid {
             if now >= self.capture_timing.next {
                 // During a collapse the current pane can be larger than its target.
                 let moving = panes.clone().any(|g| !g.lens_settled(now));
-                let area = live::region_with_margin(self.screen, scale, panes.clone().flat_map(|g| [g.target().rect, g.lens_shape(now).rect]), self.optics);
-                if let Some(area) = area {
-                    if let Err(error) = self.capture(now, area, moving) {
+                let split = matches!(self.request, Some(Capture::Duplicate { .. }));
+                let was_split = matches!(&self.desktop, Some(Source::Duplicate(d)) if d.images.len() > 1);
+                let areas = live::plan(self.screen, scale, panes.clone().map(|g| [g.target().rect, g.lens_shape(now).rect]), self.optics, split, was_split);
+                if !areas.is_empty() {
+                    if let Err(error) = self.capture(now, &areas, moving) {
                         self.drop_capture();
-                        // Desktop duplication can be invalidated while the shell is
+                        // Either capture source can be invalidated while the shell is
                         // running. Switch to wallpaper while we open a fresh session.
                         if !self.healthy() {
                             return Err(error);
@@ -284,7 +368,7 @@ impl Liquid {
         if let Some(frame) = self.follow_light(now, scale, pointer, if local_jump { 260. } else { 94. }) {
             next = Some(next.map_or(frame, |t| t.min(frame)));
         }
-        let source = self.desktop.as_ref().and_then(|d| d.image.as_ref()).unwrap_or(&self.wall);
+        let source = &self.wall;
         let scene = Scene { gpu: &self.gpu, source, scale, palette, revision: self.revision, pointer: self.pointer, strength: self.strength, joins: Default::default() };
         let pulse = |g: &Glass| g.pulse.get().and_then(|p| p.sample(now));
         let joining = panes.clone().any(|g| pulse(g).is_some());
@@ -299,7 +383,7 @@ impl Liquid {
             moving |= !at_rest || pressing;
             if (at_rest && !joining && !pressing) || now >= due {
                 let mut joins = contacts.get(index).copied().unwrap_or_default();
-                // The duplication API may return no frame just as a panel
+                // Capture may return no frame just as a panel
                 // opens. Don't stretch old pixels over the newly exposed area.
                 let r = if at_rest { pane.target() } else { pane.lens_shape(now) }.rect;
                 if depth != 0. {
@@ -309,7 +393,17 @@ impl Liquid {
                         joins.pressure = [r.x + x * r.w, r.y + y * r.h, depth * fade * fade * (3. - 2. * fade)];
                     }
                 }
-                let source = if source.rect == self.screen || live::covers(source.rect, r) { source } else { &self.wall };
+                let source = self
+                    .desktop
+                    .as_ref()
+                    .and_then(|d| {
+                        let neighbours = joins.data.as_chunks::<2>().0.iter().take(joins.count).map(|p| {
+                            let [x, y, w, h] = p[0];
+                            rect(x - w, y - h, 2. * w, 2. * h)
+                        });
+                        live::region_with_margin(self.screen, scale, std::iter::once(r).chain(neighbours), self.optics).and_then(|a| d.image(Some(a)))
+                    })
+                    .unwrap_or(&self.wall);
                 let pointer = scene.pointer.map(|xy| gap.map_or(xy, |bounds| gpu::gap_anchor(r, scale, bounds, xy)));
                 pane.refract(&Scene { source, joins, pointer, ..scene }, now, at_rest)?;
             }

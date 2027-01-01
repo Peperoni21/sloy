@@ -12,7 +12,7 @@ use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 // A blocked script must disappear even if the UI process exits during cleanup.
-fn supervise(child: &Child) -> windows::core::Result<OwnedHandle> {
+pub(crate) fn supervise(child: &Child) -> windows::core::Result<OwnedHandle> {
     unsafe {
         let handle = CreateJobObjectW(None, windows::core::PCWSTR::null())?;
         let owner = OwnedHandle::from_raw_handle(handle.0);

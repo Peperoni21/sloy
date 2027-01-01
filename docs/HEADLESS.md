@@ -4,6 +4,24 @@
 
 Layers работает без окна, системных горячих клавиш, захвата экрана и доступа к рабочему профилю. Приложения и виджеты получают данные из сцены. Из EXE извлекаются только значки. Для модов доступны снимки панелей и данные интерфейса. Запуск программ, выполнение JS и помощников, управление устройствами и вход в аккаунты в этом режиме отключены.
 
+## Галерея модов
+
+`settings-mods` открывает установленные моды, `settings-modgallery` — галерею. Необязательное поле `mod_preview` допустимо только для галереи без `widgets`. Используйте ID `window-tools`, `counter` или `stopwatch` и состояние `available`, `active`, `update`, `conflict`, `bad-zip` или `rollback`. Состояние `permission` доступно только для `window-tools`. Данные статические, кнопки не выполняют команды.
+
+```json
+{
+  "width": 1600,
+  "height": 1000,
+  "scale": 1.25,
+  "general": {"language": "ru", "resource_mode": "balanced"},
+  "bar": {"edge": "bottom", "pill": {"placement": "top", "visibility": "always"}},
+  "order": ["apps", "pill", "status"],
+  "pill": "idle",
+  "panel": "settings-modgallery",
+  "mod_preview": {"id": "window-tools", "state": "available"}
+}
+```
+
 ## Первый ролик
 
 В PowerShell из папки с `layers.exe` запустите пример. Если работаете с исходниками, выполните команду из корня репозитория и укажите `target\release\layers.exe`.
@@ -61,12 +79,16 @@ ffmpeg -framerate 30 -i 'frames/frame-%06d.png' -c:v libx264 -pix_fmt yuv420p -c
 
 - `width` и `height` задают размер PNG в пикселях. По умолчанию 1920 × 1080. Максимум 8192 на сторону и 34 млн пикселей. `scale` от 0.5 до 4 меняет размер элементов. После учёта масштаба и `general.size` экран должен вмещать 640 × 360 единиц интерфейса.
 - `fps` по умолчанию 60, диапазон 1–240. `frames` по умолчанию 1, диапазон 1–100000. `timeline` перечисляет изменения по возрастанию `at` от 1 до `frames - 1`. Каждый указанный параметр заменяет прежнее значение целиком. Например, для добавления приложения передайте новый массив `apps`. Размер PNG остаётся постоянным.
-- `pointer` задаёт координаты курсора в пикселях от левого верхнего угла. Между заданными точками курсор движется по прямой. Значение `null` скрывает его. Наведение подсвечивает кнопки и увеличивает значки при включённом `bar.magnify`.
+- `pointer` задаёт координаты курсора в пикселях от левого верхнего угла. Между заданными точками курсор движется по прямой. Значение `null` скрывает его. Наведение подсвечивает кнопки и увеличивает значки при включённом `bar.magnify`. Ключевой кадр только с координатами курсора сохраняет текущую фазу раскрытия панели.
 - `general`, `look` и `bar` принимают настройки Layers. Для вертикального ролика можно уменьшить `scale` или убрать часть островов. `bar.floating_panels` оставляет ряд на месте при открытии панели. `bar.icons_only` оставляет приложения. `look.animations` отключает плавное раскрытие при значении `false`.
 - Пример компактной панели с широким меню — `"bar": {"span": 80, "app_width": 90, "height": 36, "quick": {"width": 500, "bluetooth": false, "order": ["picker", "focus"], "hidden": ["cast"]}}`. Порядок кнопок дополняется недостающими из списка `quiet`, `focus`, `snip`, `theme`, `picker`, `night`, `cast`, `access`. В `quick` также доступны флаги `network`, `brightness`, `volume` и `tray`.
 - `wallpaper` задаёт фон, `cover` задаёт обложку в плеере. Без них используются встроенные изображения. `look.glass` принимает `liquid`, `live`, `wallpaper` или `solid`. Для `live` источником размытия служат обои сцены.
 - Для варианта Smooth задайте `"look": {"glass": "liquid", "liquid_preset": "smooth"}`. Значения `blur`, `fringe` и `stretch` принимают числа от 0 до 2. За стандартный уровень принят 1.
 - `clock` принимает время в формате `19:42`. Доступны `cpu` и `volume` от 0 до 1, `battery` от 0 до 100 и `temperature` в градусах Цельсия. `track` принимает `title`, `artist`, `position` и `duration` в секундах. Состояние капсулы задаёт `pill` со значением `music`, `idle`, `volume`, `timer`, `toast`, `code`, `next`, `agent` или `agents`.
+
+## Стекло Ultra в 1.4
+
+Для сравнения на одном кадре задайте `"look": {"glass": "liquid", "ultra_glass": true}`. Для обычного стекла замените значение на `false`. Выберите одинаковые `liquid_preset`, `scale`, `pointer` и `wallpaper` в обеих сценах. Экспорт воспроизводит линзу на заданной подложке.
 
 ## Капсула, меню и стекло в 1.3
 
@@ -111,9 +133,15 @@ ffmpeg -framerate 30 -i 'frames/frame-%06d.png' -c:v libx264 -pix_fmt yuv420p -c
 - `home`, `player`, `notes`, `month`, `clips`, `start`, `search:текст`, `switcher`, `windows:ID`.
 - `quick`, `quick-more`, `wifi`, `bluetooth`, `mixer`, `power`, `sound`, `tray`, `weather`.
 - `widget-cpu`, `widget-memory`, `widget-network`, `widget-disk`, `widget-ai`, `widget-github`, `widget-screen-time`, `widget-wallpaper`, `widget-mod:ID`.
-- `settings-look`, `settings-bar`, `settings-quick`, `settings-mods`, `settings-general`, `settings-resources`, `welcome`, `welcome-look`, `welcome-resources`. Вариант `desktop` открывает настройки оформления, плеер и быстрые настройки рядом на широком экране.
+- `settings-look`, `settings-bar`, `settings-quick`, `settings-mods`, `settings-general`, `settings-resources`, `welcome`, `welcome-guide`, `welcome-resources`, `welcome-look`, `welcome-panel`, `welcome-music`, `welcome-spotify`, `welcome-windows`. Вариант `desktop` открывает настройки оформления, плеер и быстрые настройки рядом на широком экране.
 
 В `general.resource_mode` доступны `quality`, `balanced`, `performance` и `super-performance`. Последние два режима заменяют материал на непрозрачный и плоский соответственно. В `look.start_icon` выберите `layers` или `prism`. Для `--render bar` также доступен флаг `prism`. Статическая сцена показывает параметры. Замеры нагрузки, памяти, FPS и времени кадра выполняются в запущенной панели.
+
+## Поиск и папки в 1.5
+
+- В сцене с двумя окнами «Проект» задайте `"panel": "palette:@проект", "selected": 1`. Нумерация результатов начинается с нуля. Для пустого поля используйте `palette:`, для проверки раскладки — `palette:ыеуфь` и приложение Steam.
+- Для папки задайте `"bar": {"start_pins":["editor","term","browser"],"start_folders":[{"id":"work","name":"Работа","members":["editor","term"]}]}`. Используйте `"panel":"start-folder:work"` для открытой папки или `"panel":"start","insert_before":"browser"` для линии вставки.
+- Поле `"drag_hover":"editor"` выделяет кнопку приложения. Сочетание `"panel":"windows:editor","drag_hover":"window:2"` выделяет второе окно сцены. Нумерация идёт с единицы по всем приложениям. Экспорт рисует состояние без активации окон, запросов к индексу и обработки OLE.
 
 ## Передача сцен без перезапуска
 
@@ -127,3 +155,94 @@ ffmpeg -framerate 30 -i 'frames/frame-%06d.png' -c:v libx264 -pix_fmt yuv420p -c
 ) | Set-Content -Encoding utf8 scenes.jsonl
 Start-Process .\layers.exe -ArgumentList '--headless - frames' -RedirectStandardInput scenes.jsonl -NoNewWindow -Wait
 ```
+
+## Звук и устройства в 1.6
+
+Сохраните пример в `devices.json` в UTF-8. Выполните `layers.exe --headless devices.json frames`. Условные ключи действуют только в этом кадре. Рендер использует тестовые данные без управления устройствами Windows.
+
+```json
+{
+  "width": 1440,
+  "height": 900,
+  "scale": 1.25,
+  "general": {
+    "language": "ru",
+    "resource_mode": "balanced"
+  },
+  "bar": {
+    "edge": "bottom",
+    "pill": {
+      "placement": "top",
+      "visibility": "always"
+    },
+    "quick": {
+      "layout": "glass",
+      "width": 424
+    }
+  },
+  "order": [
+    "apps",
+    "pill",
+    "status"
+  ],
+  "pill": "music",
+  "panel": "media-sources",
+  "media_sources": [
+    {
+      "key": 1,
+      "app": "music",
+      "name": "Музыка",
+      "title": "Вечерний город",
+      "playing": true
+    },
+    {
+      "key": 2,
+      "app": "browser",
+      "name": "Браузер",
+      "title": "Лекция о дизайне",
+      "playing": true
+    },
+    {
+      "key": 3,
+      "app": "browser",
+      "name": "Браузер",
+      "title": "Запись встречи",
+      "playing": false
+    }
+  ],
+  "selected_source": 1,
+  "microphone": {
+    "name": "USB-микрофон",
+    "muted": true,
+    "in_use_by": [
+      "Голосовой чат"
+    ]
+  },
+  "bluetooth_devices": [
+    {
+      "key": 11,
+      "name": "Наушники",
+      "connected": true,
+      "battery": 18
+    },
+    {
+      "key": 12,
+      "name": "Клавиатура",
+      "connected": true,
+      "battery": 76
+    },
+    {
+      "key": 13,
+      "name": "Мышь",
+      "connected": true,
+      "battery": null
+    }
+  ]
+}
+```
+
+- `media_sources` заменяет список плееров. Пустой массив показывает подсказку. `selected_source` должен ссылаться на существующий ключ. Без него действует автоматический выбор первого сеанса сцены. Старое поле `track` работает в сценах без списка.
+- Для `panel` можно также указать `sound`, `quick`, `quick-more` или `bluetooth`. В `microphone` отсутствие имени означает отсутствие устройства, `muted: null` при заданном имени означает недоступное состояние. `in_use_by` задаёт приложения в подсказке индикатора доступа.
+- При заданном `bluetooth_devices` тестовый адаптер включён. Для выключенного задайте `bluetooth: false`. Уровень от 0 до 100 относится к подключённому устройству, `null` означает неизвестное значение. Ключи внутри каждого списка должны быть уникальны. Верхнее поле `battery` относится к компьютеру.
+- Для предупреждения задайте `panel: "bar"` и `pill: "device-low"`. Появится первое подключённое устройство с наименьшим известным зарядом. Для возврата задайте `pill: "music"` или `pill: "timer"`. Кадры независимы, переход через порог моделируется отдельным тестом.
+- Сочетание `panel: "settings-search"` и `shortcut_conflict: true` показывает занятое сочетание без вызова RegisterHotKey.

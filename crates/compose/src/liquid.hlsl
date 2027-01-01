@@ -24,10 +24,15 @@ cbuffer Lens : register(b0) {
     float blurAmount;
     float fringeAmount;
     float blurStep;
+    float4 drawUV; // normalized origin and span of the updated surface rectangle
+    float adaptiveMotion;
+    float2 transportOrigin;
+    float reserved;
 };
 
 Texture2D<float4> backdrop : register(t0);
 Texture2D<float4> softBackdrop : register(t1);
+Texture2D<float4> rayTransport : register(t2);
 SamplerState linearClamp : register(s0);
 
 struct Vertex {
@@ -149,55 +154,7 @@ float3 reflection(float2 screenPx, float2 n, float depth, float band) {
                 backdrop.SampleLevel(linearClamp, rim + reach, lod).rgb, 0.6);
 }
 
-// Rounded rectangle SDF and its outward normal in monitor coordinates.
-float3 rounded(float2 p, float2 halfSize, float r) {
-    r = min(r, min(halfSize.x, halfSize.y));
-    float2 q = abs(p) - halfSize + r;
-    float2 corner = max(q, 0);
-    float len = length(corner);
-    return float3(len + min(max(q.x, q.y), 0) - r,
-                  sign(p) * corner / max(len, 0.001));
-}
-
-// Each pane owns its half of the neck. Overlap the two halves by a few
-// pixels for antialiasing, without painting over the other pane's content.
-float neck(float2 px, inout float3 field, inout float2 p, inout float2 size, inout float r, out float saddle) {
-    float3 own = field;
-    saddle = 0;
-    float alpha = saturate(0.5 - own.x);
-    [loop] for (int i = 0; i < (int)joinCount; ++i) {
-        float4 other = joins[2 * i];
-        float4 bond = joins[2 * i + 1];
-        float2 delta = px - bond.yz;
-        float invR2 = 1 / (56 * 56 * dpi * dpi);
-        float weight = saturate(1 - dot(delta, delta) * invR2);
-        float k = bond.w * weight * weight;
-        if (k < 0.001) continue;
-        float3 b = rounded(px - other.xy, other.zw, bond.x);
-        float h = saturate(0.5 + 0.5 * (own.x - b.x) / k);
-        float d = lerp(own.x, b.x, h) - k * h * (1 - h);
-        float side = saturate(3 + (b.x - own.x) / dpi);
-        alpha = max(alpha, saturate(0.5 - d) * side);
-        if (d < field.x) {
-            // Differentiate the taper as well as the smooth minimum. This
-            // carries the highlight around the waist instead of across it.
-            float2 gradK = -4 * bond.w * weight * invR2 * delta;
-            float2 grad = lerp(own.yz, b.yz, h) - h * (1 - h) * gradK;
-            // Opposing normals cancel as two lips meet. Normalizing the
-            // residual as a full-strength bevel gives a pair of white spikes
-            // and flips the sampled wallpaper through the centre of the join.
-            float norm2 = dot(grad, grad);
-            saddle = 1 - smoothstep(0.06, 0.62, norm2);
-            field = float3(d, grad * rsqrt(max(norm2, 0.36)));
-            // Both halves need the same optical centre and thickness too.
-            // Otherwise a capsule's zoom meets a panel's flatter face in a line.
-            p = px - lerp(origin + extent * 0.5, other.xy, h);
-            size = lerp(extent, 2 * other.zw, h);
-            r = lerp(radius, bond.x, h);
-        }
-    }
-    return alpha;
-}
+#include "liquid/profile.hlsl"
 
 // Smooth (basarersek/smooth 0.8.1, lens.rs) scales nested rounded clips.
 // Evaluate the same quadratic bend continuously instead of rounding to a ring.
@@ -207,7 +164,16 @@ float2 smoothUV(float2 px, float2 p, float2 halfSize, float depth, float bend) {
     return (px - sourceOrigin + scaled - p) * invSourceExtent;
 }
 
-float3 smoothGlass(float2 px, float2 p, float2 size, float depth, float saddle, float touch, float4 tint) {
+// A display pixel on the curved lip may span several backdrop texels.
+// Limit the transmitted spectrum to that bandwidth before applying tint.
+float rayFootprint(float2 uv) {
+    float2 texels = uv * (texelsPerPixel / invSourceExtent);
+    float2 dx = ddx(texels);
+    float2 dy = ddy(texels);
+    return min(8 * dpi * texelsPerPixel, sqrt(max(dot(dx, dx), dot(dy, dy))));
+}
+
+float3 smoothGlass(float2 px, float2 p, float2 size, float depth, float saddle, float touch, float4 tint, bool ultra) {
     float shortSide = min(size.x, size.y) / dpi;
     float band = max(1, min(44, shortSide * 0.38) * dpi);
     float ringDepth = 44 * saturate(depth / band);
@@ -216,6 +182,7 @@ float3 smoothGlass(float2 px, float2 p, float2 size, float depth, float saddle, 
     float2 halfSize = size * 0.5;
     float2 uv = smoothUV(px, p, halfSize, depth, bend);
     float sharpness = max(0, log2(0.75 * dpi * texelsPerPixel));
+    if (ultra) sharpness = max(sharpness, log2(max(1, rayFootprint(uv))));
     float3 image = backdrop.SampleLevel(linearClamp, uv, sharpness).rgb;
     float softness = 0;
     if (blurAmount > 0) {
@@ -241,7 +208,51 @@ float3 smoothGlass(float2 px, float2 p, float2 size, float depth, float saddle, 
     return lerp(c, float3(0.98, 0.995, 1), saturate(light) * (1 - saddle));
 }
 
-float4 ps(Vertex v) : SV_Target {
+// Average a narrow arc of incident light. The footprint widens at a
+// curved grazing angle. A neutral source produces no colour shift.
+float3 ultraRim(float3 c, float2 px, float2 n, float depth, float r, float saddle, float spot) {
+    float curvature = saturate(16 * dpi / max(dpi,r));
+    float width = (3.4 + 1.8 * curvature + 1.5 * spot) * dpi;
+    float band = 1 - smoothstep(0, width, depth);
+    [branch] if (band > 0 && saddle < 1) {
+        float2 tangent = float2(-n.y,n.x);
+        float2 centre = (px - sourceOrigin + n * (depth + (14 + 8 * band) * dpi)) * invSourceExtent;
+        float2 arc = tangent * (3 + 4 * curvature) * dpi * invSourceExtent;
+        float lod = max(0,log2(2.5 * dpi * texelsPerPixel));
+        float3 incident = (backdrop.SampleLevel(linearClamp,centre-arc,lod).rgb +
+                           2 * backdrop.SampleLevel(linearClamp,centre,lod).rgb +
+                           backdrop.SampleLevel(linearClamp,centre+arc,lod).rgb) * 0.25;
+        float luminance = dot(incident,LUMA);
+        float3 reflected = saturate(incident + 0.18 * (incident - luminance));
+        float weight = (0.32 + 0.23 * spot) * band * band * (1-saddle);
+        c = lerp(c,reflected,weight * (1 - 0.74 * smoothstep(0.65,1,luminance)));
+    }
+    return c;
+}
+
+// Only the opt-in variants contain a t2 load. The map has the exact viewport
+// of this draw, including partial glint updates in a shared compositor atlas.
+float3 rayGlass(float3 base, Vertex v, float2 screenPx, float2 n, float depth, float r, float saddle) {
+    float width = max(1,min(15*dpi,0.80*r));
+    if (depth >= width || strength <= 0) return base;
+    float4 path = rayTransport.Load(int3(int2(v.position.xy - transportOrigin),0));
+    if (path.w == 0) return base;
+    float2 uv = (screenPx - sourceOrigin) * invSourceExtent;
+    float2 scale = n * min(16*dpi,width) * invSourceExtent * strength;
+    // Filter the grazing rays on moving silhouettes. Preserve the thin
+    // highlight from the colour pass along the outer antialiased edge.
+    float grazing = 1 - smoothstep(0, 0.28, depth / width);
+    float level = max(0,log2(dpi*texelsPerPixel)) + 0.65 * grazing;
+    float3 direct = backdrop.SampleLevel(linearClamp,uv - scale*path.x,level).rgb;
+    float3 bounce = backdrop.SampleLevel(linearClamp,uv - scale*path.y,level+0.65).rgb;
+    float3 through = lerp(direct,bounce,saturate(path.z));
+    float edge = smoothstep(0, min(1.6*dpi, 0.32*width), depth);
+    float weight = 0.74*edge*saturate(strength*1.6)*(1-saddle)*(1-smoothstep(0.52,1,depth/width));
+    return lerp(base,through,weight);
+}
+
+float4 lens(Vertex v, bool ultra, bool rtx) {
+    v.uv = drawUV.xy + v.uv * drawUV.zw;
     float2 localPx = v.uv * (extent + 2 * padding) - padding;
     float2 screenPx = origin + localPx;
     float2 p = localPx - extent * 0.5;
@@ -259,20 +270,10 @@ float4 ps(Vertex v) : SV_Target {
         // A local indentation of both lips leaves the midline fixed. Protect
         // the shared contour so the other half of a join sees the same field.
         float2 delta = (screenPx - pressure.xy) / dpi;
-        float reach = clamp(0.58 * extent.x / dpi, 44, 84);
-        float u = delta.x / reach;
-        float curve = saturate(1 - u * u);
-        float weight = pressure.z;
-        [loop] for (int j = 0; j < (int)joinCount; ++j) {
-            weight *= smoothstep(32, 54, length(screenPx - joins[2 * j + 1].yz) / dpi);
-        }
-        float dent = 1.65 * max(0, weight) * curve * curve;
-        field.x += dent * dpi;
-        field.y -= 6.6 * max(0, weight) * curve * u / reach;
-        field.yz *= rsqrt(max(dot(field.yz, field.yz), 1.0));
+        float dent = indent(screenPx, pressure.x, pressure.z, field, touch);
         alpha *= lerp(1, saturate(0.5 - field.x), saturate(2 * dent * dpi));
         if (alpha <= 0) return 0;
-        touch = weight * curve * curve * (1 - 0.65 * smoothstep(0, 40, abs(delta.y)));
+        touch *= (1 - 0.65 * smoothstep(0, 40, abs(delta.y)));
     }
     float2 faceUV = p / size + 0.5;
     float shortSide = min(size.x, size.y) / dpi;
@@ -281,13 +282,21 @@ float4 ps(Vertex v) : SV_Target {
     float2 n = field.yz;
     float4 tint = lerp(tintTop, tintBottom, saturate(faceUV.y));
     [branch] if (smoothPreset > 0) {
-        float3 glass = smoothGlass(screenPx, p, size, depth, saddle, touch, tint);
+        float3 glass = smoothGlass(screenPx, p, size, depth, saddle, touch, tint, ultra);
+        if (ultra) glass = ultraRim(glass, screenPx, n, depth, r, saddle, glint(screenPx,n,shortSide));
+        if (rtx) glass = rayGlass(glass,v,screenPx,n,depth,r,saddle);
         return float4(saturate(glass) * alpha, alpha);
     }
 
     // Keep a little optical power across the face of a capsule. Limit the
     // pull on long taskbars and ease it out as a capsule unfolds into a page.
     float bevel = max(1, min(15 * dpi, 0.80 * r));
+    // Past the bevel on a full panel, refraction and rim lighting have
+    // zero weight. Use the already cached full-quality blur directly.
+    [branch] if (panel == 1 && depth >= bevel && blurAmount >= 0.5 && touch == 0) {
+        float3 interior = softBackdrop.SampleLevel(linearClamp,(screenPx-sourceOrigin)*invSourceExtent,0).rgb;
+        return float4(saturate(body(interior,tint,1))*alpha,alpha);
+    }
     float t = saturate(depth / bevel);
     t = lerp(t, 1, saddle * smoothstep(0, 0.29, t));
     float slope = 1 - t;
@@ -311,9 +320,17 @@ float4 ps(Vertex v) : SV_Target {
     // Keep detail in the curved edge. The broad interior of a fully open
     // window needs just one sample, even when the pointer is moving.
     float softness = panel * smoothstep(0.14, 0.84, t) * smoothstep(0, 0.5, blurAmount);
+    if (ultra) footprint = max(footprint, rayFootprint(uv) / texelsPerPixel * edge);
     float3 image = softBackdrop.SampleLevel(linearClamp, uv, 0).rgb;
     [branch] if (softness < 1) {
-        image = lerp(frost(uv, footprint, feather * panel), image, softness);
+        float3 frosted;
+        [branch] if (adaptiveMotion > 0 && t > 0.8) {
+            float lod = max(0,log2(footprint * texelsPerPixel) - 0.55);
+            frosted = 0.25 * ring(uv,footprint * float2(0.55,0.28),lod);
+        } else {
+            frosted = frost(uv,footprint,feather*panel);
+        }
+        image = lerp(frosted, image, softness);
     }
     float3 c = body(image, tint, panel);
 
@@ -353,7 +370,8 @@ float4 ps(Vertex v) : SV_Target {
         float key = pow(saturate(facing), 5);
         float bounce = pow(saturate(-facing), 5);
         float shine = key + 0.86 * bounce;
-        float rim = 1 - smoothstep(0.34, 1.28, depth / dpi);
+        float aa = ultra ? clamp((abs(n.x) + abs(n.y)) / dpi, 0.45, 1.5) : 0;
+        float rim = 1 - smoothstep(0.34-0.42*aa, 1.28+0.58*aa, depth / dpi);
         float fresnel = pow(1 - z, 4);
         float shoulder = 1 - smoothstep(0, 0.28, abs(t - 0.28));
         float focus = 1 - smoothstep(0, 0.20, abs(t - 0.42));
@@ -372,5 +390,13 @@ float4 ps(Vertex v) : SV_Target {
         }
         c = lerp(c, float3(0.98, 0.995, 1), saturate(light) * (1 - 0.84 * saddle));
     }
+    if (ultra) c = ultraRim(c,screenPx,n,depth,r,saddle,spot);
+    if (rtx) c = rayGlass(c,v,screenPx,n,depth,r,saddle);
     return float4(saturate(c) * alpha, alpha);
 }
+
+float4 ps(Vertex v) : SV_Target { return lens(v,false,false); }
+float4 psUltra(Vertex v) : SV_Target { return lens(v,true,false); }
+
+float4 psRtx(Vertex v) : SV_Target { return lens(v,false,true); }
+float4 psRtxUltra(Vertex v) : SV_Target { return lens(v,true,true); }

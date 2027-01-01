@@ -22,12 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    ModZip(u64, Option<Result<Box<crate::mods::library::Candidate>, String>>),
+    Spotify(Instant, Option<crate::music::spotify::Client>),
     ResourceSample(Instant, Option<os::stats::Footprint>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
-    Players(Vec<os::media::Player>),
+    Players(os::media::Snapshot),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    Mic((smooth_core::microphone::MicState, Option<smooth_core::microphone::Request>)),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
@@ -50,7 +53,7 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
+    Files(u64, String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -291,7 +294,10 @@ pub fn wallpapers(link: &Link) {
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
+pub fn cancel_files() {
+    QUERY.fetch_add(1, SeqCst);
+}
+pub fn files(link: &Link, generation: u64, query: String) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
@@ -300,13 +306,13 @@ pub fn files(link: &Link, query: String) {
         let current = || QUERY.load(SeqCst) == turn;
         let mut hits = os::files::search(&query, MAX).unwrap_or_default();
         if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
+            link.send(Msg::Files(generation, query.clone(), hits.clone()));
         }
         if hits.len() < MAX && current() {
             let more = os::files::elsewhere(&query, MAX - hits.len());
             if !more.is_empty() && current() {
                 hits.extend(more);
-                link.send(Msg::Files(query, hits));
+                link.send(Msg::Files(generation, query, hits));
             }
         }
     });
@@ -502,6 +508,15 @@ pub fn choose_icon(link: &Link, id: String) {
     thread("icon", move || {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
+        }
+    });
+}
+pub fn choose_mod(link: &Link, op: u64, cancel: Arc<AtomicBool>) {
+    let link = link.clone();
+    thread("mod-archive", move || {
+        let result = crate::pick::choose(true).map(|p| crate::mods::archive::read(std::path::Path::new(&p), &cancel).map(Box::new));
+        if !cancel.load(SeqCst) {
+            link.send(Msg::ModZip(op, result))
         }
     });
 }

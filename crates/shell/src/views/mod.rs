@@ -4,9 +4,11 @@ pub mod bar;
 pub mod clips;
 pub mod extensions;
 pub mod home;
+mod media_sources;
 pub mod menu;
 #[path = "../../../../mods/yandex-music/native/view.rs"]
 pub mod music;
+pub mod palette;
 pub mod quick;
 mod resources;
 pub mod settings;
@@ -63,8 +65,10 @@ pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
         What::Home(_) => tr("Today").into(),
+        What::MediaSources => tr("Choose player").into(),
         What::Player => tr("Mini player").into(),
-        What::Music => tr("Yandex Music").into(),
+        What::Music => music::name(st).into(),
+        What::Palette => tr("Quick search").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
@@ -108,16 +112,17 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Mod(_)) => MODS | VIEW,
         What::Widget(_) => VIEW,
         What::Home(_) => MEDIA | POSITION | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | MODS | SOUND,
+        What::MediaSources => PLAYERS | MEDIA | ICONS | VIEW,
         What::Player => MEDIA | POSITION | ICONS | MODS | VIEW | SOUND,
         What::Music => VIEW | MEDIA,
-        What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
+        What::Start | What::Palette => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
-        What::Quick(Quick::Main) => MEDIA | MODS | SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Quick(Quick::Main) => MEDIA | MODS | PRIVACY | SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Quick(_) => PRIVACY | SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
@@ -174,7 +179,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
         What::Quick(Quick::Main) => ("quick".into(), format!("{}:{}", st.mixer, st.more_quick)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), st.start.folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}:{}:{:?}", !st.draft(Field::Settings).trim().is_empty(), st.editing_display)),
         w => (format!("{w:?}"), String::new()),
@@ -187,8 +192,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home(_) => home::size(st, ctx),
+        What::MediaSources => media_sources::size(st, ctx),
         What::Player => (quick::W.min(ctx.w - 24.0), home::PLAYER_HEIGHT),
         What::Music => music::size(st, sh, ctx),
+        What::Palette => palette::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -231,8 +238,10 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home(_) => home::draw(ui),
+        What::MediaSources => media_sources::draw(ui),
         What::Player => home::player(ui),
         What::Music => music::draw(ui),
+        What::Palette => palette::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -259,6 +268,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
+        What::MediaSources => media_sources::body(ui),
         What::Home(_) => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),

@@ -91,6 +91,31 @@ pub enum WindowAction {
     Restore,
 }
 
+/// Only canonical three-part versions have a direction in API 1.
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    fn parse(s: &str) -> Option<[u128; 3]> {
+        let mut parts = s.split('.');
+        let mut result = [0; 3];
+        for value in &mut result {
+            let part = parts.next()?;
+            if !part.bytes().all(|b| b.is_ascii_digit()) || part.len() > 1 && part.starts_with('0') {
+                return None;
+            }
+            *value = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(result)
+    }
+    Some(parse(a)?.cmp(&parse(b)?))
+}
+#[test]
+fn mod_library_numeric_versions() {
+    use std::cmp::Ordering;
+    assert_eq!(compare_versions("1.9.0", "1.10.0"), Some(Ordering::Less));
+    assert_eq!(compare_versions("1.10.0", "1.9.0"), Some(Ordering::Greater));
+    for v in ["v1.0.0", "01.1.1", "1.0", "nightly", "1.2.3-beta"] {
+        assert_eq!(compare_versions(v, "1.0.0"), None)
+    }
+}
 pub fn valid_id(s: &str) -> bool {
     (1..=48).contains(&s.len())
         && s.as_bytes()[0].is_ascii_lowercase()
@@ -105,8 +130,12 @@ pub fn web_allowed(url: &str, hosts: &[String]) -> bool {
 }
 impl Manifest {
     pub fn parse(text: &str, folder: &str) -> Result<Self, String> {
+        Self::parse_package(text, Some(folder))
+    }
+    pub fn parse_package(text: &str, folder: Option<&str>) -> Result<Self, String> {
         let v: Self = toml::from_str(text).map_err(|e| e.message().chars().take(120).collect::<String>())?;
-        v.validate(folder)
+        let id = v.id.clone();
+        v.validate(folder.unwrap_or(&id))
     }
 
     pub fn validate(mut self, folder: &str) -> Result<Self, String> {

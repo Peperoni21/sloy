@@ -29,8 +29,12 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod gesture_tests;
 pub mod resources;
 mod spaces;
+#[cfg(test)]
+mod spotify_test;
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -38,6 +42,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    MicTimeout,
+    DragHover,
+    DragRelease,
+    FolderPreview,
     Minute,
     InputLanguage,
     Mods,
@@ -87,6 +95,7 @@ pub enum Tick {
     GameStart,
     Music,
     MusicLight,
+    Spotify,
     ModWeb,
     ModPrime,
     MusicHover,
@@ -134,6 +143,7 @@ struct Passing {
     /// Who had the keyboard at the start, and who gets it back if nothing comes.
     holder: isize,
     before: isize,
+    before_pid: u32,
     /// The windows that were open then.
     known: Vec<isize>,
 }
@@ -178,6 +188,7 @@ pub struct App {
     pub screens: Vec<Overlay>,
     pub shown: Shown,
     pub music: crate::music::Music,
+    pub spotify: crate::music::spotify::Host,
     pub web_panel: crate::music::Music,
     pub pinned_web: HashMap<u16, crate::music::Music>,
     pub music_fold: Option<crate::music::fold::Fold>,
@@ -213,6 +224,7 @@ pub struct App {
     pub soft: bool,
     /// Whose keyboard it was before a panel took it.
     before: isize,
+    before_pid: u32,
     /// Full-screen CS2 hands focus to another app while it minimises.
     pending_start: Option<(isize, Instant)>,
     active: bool,
@@ -286,8 +298,8 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         let to = Services {
-            audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
+            audio: audio::start(link.post(Msg::Sound), link.post(Msg::Mic)),
+            media: media::start(link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
@@ -307,6 +319,7 @@ impl App {
             screens: vec![],
             shown: Shown::default(),
             music: crate::music::Music::default(),
+            spotify: Default::default(),
             web_panel: Default::default(),
             pinned_web: HashMap::new(),
             music_fold: None,
@@ -332,6 +345,7 @@ impl App {
             focus_name: String::new(),
             soft: false,
             before: 0,
+            before_pid: 0,
             pending_start: None,
             passing: None,
             active: false,
@@ -361,6 +375,9 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        if a.st.cfg.alerts.bluetooth_low {
+            let _ = a.to.net.send(net::Cmd::ChargeAlerts(true));
+        }
         a.load_mods();
         a.tidy();
         if a.st.stash.forget_codes() {
@@ -462,7 +479,7 @@ impl App {
     }
 
     /// Repaint what changed and find out when something happens next.
-    fn settle(&mut self) -> Option<Instant> {
+    pub(crate) fn settle(&mut self) -> Option<Instant> {
         let recording = self.st.resources.begin_frame();
         if self.dirty != 0 {
             self.aside();
@@ -498,6 +515,24 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        if self.st.device_low.is_some()
+            && (!self.st.cfg.alerts.in_pill
+                || self.quiet()
+                || self.game.is_some()
+                || !self.visible
+                || self.screens.iter().any(|s| matches!(self.st.pill(s.m.id), Pill::Volume | Pill::Code | Pill::Toast | Pill::Shot)))
+        {
+            self.st.device_low = None;
+            self.dirty |= topic::PILL;
+        }
+        let focused_source = self.focus.and_then(|(input, slot, p)| {
+            let (spot, _) = self.screens.iter().find(|s| s.input == input)?.spot(slot, p)?;
+            if let Act::Media(media::Cmd::Select(key)) = spot.act {
+                Some(key)
+            } else {
+                None
+            }
+        });
         let mut failed = false;
         if self.shown.panel.is_some() {
             self.cancel_music_fold();
@@ -515,8 +550,48 @@ impl App {
                 let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
+        match self.st.locate.take() {
+            Some(PanelFocus::Source) if self.panel() == Some(&What::MediaSources) => {
+                let mode = self.st.selection;
+                self.focus_matching(|act| matches!(act,Act::Media(media::Cmd::Select(k)) if *k==mode));
+            }
+            Some(PanelFocus::Battery(key)) if self.panel() == Some(&What::Quick(Quick::Bluetooth)) => {
+                let key = key.filter(|k| {
+                    !matches!(self.st.net.bluetooth_change, Some(net::BluetoothChange::Pending(_))) && self.st.net.devices.iter().filter(|d| d.connected && DeviceRow::of(d) == *k).count() == 1
+                });
+                self.focus_matching(|act| matches!(act,Act::DeviceInfo(id) if *id==key));
+            }
+            Some(PanelFocus::Microphone) if self.panel() == Some(&What::Quick(Quick::Sound)) => {
+                if self.st.mic.request().is_some() {
+                    self.focus_matching(|act| matches!(act, Act::Mic(_)));
+                } else {
+                    self.focus_matching(|act| matches!(act,Act::Url(v) if v=="ms-settings:privacy-microphone"));
+                }
+            }
+            _ => {}
+        }
+        if let Some(key) = focused_source {
+            self.focus_matching(|act| matches!(act,Act::Media(media::Cmd::Select(k)) if *k==key));
+        }
         if let Some(t) = self.screens.iter().filter_map(Overlay::restore_at).min() {
             self.at(Tick::MusicRestore, t.max(Instant::now() + Duration::from_millis(16)));
+        }
+        if let Some(y) = self.st.mods.restore.take() {
+            if let Some((n, slot)) = self.front() {
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.scroll(cx, &s.what, y - s.page.scroll_position()));
+            }
+        }
+        if let Some(id) = self.st.start.restore.take() {
+            if let Some((n, slot)) = self.front() {
+                let scroll = self.st.start.scroll;
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.scroll(cx, &s.what, scroll - s.page.scroll_position()));
+                let place = self.screens[n]
+                    .surface(slot)
+                    .and_then(|s| s.page.order().into_iter().find(|p| matches!(s.page.spot(*p).map(|s|&s.act),Some(Act::StartTile(smooth_core::start::StartTile::Folder(key))) if key==&id)));
+                if let Some(p) = place {
+                    self.show_focus(Some((self.screens[n].input, slot, p)));
+                }
+            }
         }
         self.sync_music();
         self.sync_mod_panels();
@@ -602,7 +677,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.device_low.as_ref().map(|d| d.until), self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -615,7 +690,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 for s in &self.screens {
-                    s.levels(&[0.0; 5], Duration::from_millis(250));
+                    s.levels(&[0.0; 5], self.motion.level(true));
                 }
             }
         }
@@ -667,8 +742,19 @@ impl App {
                 }
             }
             Tick::PillEdge => self.aside(),
+            Tick::MicTimeout => {
+                if self.st.mic.pending.is_some() {
+                    self.st.mic.timeout();
+                    self.dirty |= topic::SOUND;
+                    let _ = self.to.audio.send(audio::Cmd::MicReset);
+                    self.say(tr("Microphone state not confirmed"), "");
+                }
+            }
             Tick::Pill => {
                 let now = Instant::now();
+                if self.st.device_low.as_ref().is_some_and(|d| d.until <= now) {
+                    self.st.device_low = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -691,8 +777,8 @@ impl App {
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
                     let ours = self.screens.iter().any(|s| s.owns_input(p.holder));
-                    if ours && wins::foreground() == p.holder && self.shown.panel.is_none() && wins::exists(p.before) {
-                        wins::activate(p.before);
+                    if ours && wins::foreground() == p.holder && self.shown.panel.is_none() {
+                        crate::search::activate_window(p.before, p.before_pid);
                     }
                 }
             }
@@ -729,10 +815,17 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
+            Tick::DragHover => self.drag_due(),
+            Tick::FolderPreview => {
+                if self.st.start.target.is_some() {
+                    self.st.start.ready = true;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
-                    jobs::files(&self.link, q);
+                if crate::search::wants_files(&self.st) {
+                    jobs::files(&self.link, self.st.query_generation, q);
                 }
             }
             Tick::Towns => {
@@ -795,9 +888,21 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Space => self.restore_space(),
-            Tick::Display => self.rebuild(),
+            Tick::Display => {
+                self.rebuild();
+                crate::drop::geometry_ready();
+                for s in &mut self.screens {
+                    s.mask(&self.st);
+                }
+            }
+            Tick::DragRelease => {
+                if crate::drop::wait_for_release() {
+                    self.later(Tick::DragRelease, 60);
+                }
+            }
             Tick::GameStart => self.finish_game_start(),
             Tick::Music => self.sync_music(),
+            Tick::Spotify => self.sync_spotify(),
             Tick::ModWeb => self.sync_mod_web(),
             Tick::ModPrime => self.prime_mod(),
             Tick::MusicRestore => self.dirty |= topic::VIEW,
@@ -834,6 +939,12 @@ impl App {
                     self.tray_foreground(false);
                     return;
                 }
+                // On first launch the client may briefly activate its own window
+                // before it becomes a child. That focus change is part of opening.
+                if !on && self.panel() == Some(&What::Music) && self.st.mods.spotify() && self.spotify.transferring_focus(h) {
+                    self.active = true;
+                    return;
+                }
                 // Clicking anywhere else closes what is open.
                 if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
                     self.close(false);
@@ -861,8 +972,25 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
             }
-            Ev::Display => self.later(Tick::Display, 400),
+            Ev::Palette(id) if self.st.palette_key.accepts(id) && self.visible && self.game.is_none() => {
+                if self.panel() == Some(&What::Palette) {
+                    self.close(true);
+                } else {
+                    self.open(What::Palette, Some(self.here()), None);
+                }
+            }
+            Ev::Display => {
+                crate::drop::stale();
+                self.cancel_drag_hover();
+                self.later(Tick::Display, 400);
+                self.dirty |= topic::VIEW;
+            }
             Ev::Resumed => {
+                let _ = self.to.net.send(net::Cmd::ScanBluetooth);
+                self.st.mic.timeout();
+                self.dirty |= topic::SOUND;
+                let _ = self.to.audio.send(audio::Cmd::MicReset);
+                self.sync_palette();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -879,7 +1007,17 @@ impl App {
                     }
                 }
                 self.screen_time();
+                if !on {
+                    self.cancel_drag_hover();
+                    if self.soft {
+                        self.close(false);
+                    }
+                }
                 self.visible = on;
+                if !on && self.st.palette {
+                    self.close(false);
+                }
+                self.sync_palette();
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
@@ -914,8 +1052,15 @@ impl App {
                 };
                 self.open(what, None, None);
             }
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
-            Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::StashDrop(h, at, files, text) => {
+                self.cancel_drag_hover();
+                self.dropped(h, at, files, text);
+            }
+            Ev::Drag(h, gesture, kind, at) => {
+                if self.visible && self.game.is_none() && !(kind == crate::drop::Kind::Files && self.st.cfg.general.drag_hover_windows && self.file_hover(h, gesture, at)) {
+                    self.dragged(h, at);
+                }
+            }
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
         }
@@ -951,7 +1096,7 @@ impl App {
     pub fn expect(&mut self) {
         let known = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         let holder = wins::foreground();
-        self.passing = Some(Passing { holder, before: self.before, known });
+        self.passing = Some(Passing { holder, before: self.before, before_pid: self.before_pid, known });
         // Started from the bar, the keyboard is with another program, where somebody may go on typing.
         let ours = self.screens.iter().any(|s| s.owns_input(holder));
         self.later(Tick::Passing, if ours { 15_000 } else { 5000 });
@@ -1020,10 +1165,27 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Spotify(id, result) => self.spotify_ready(id, result),
             Msg::ResourceSample(at, sample) => self.resource_sample(at, sample),
-            Msg::Players(players) => {
-                st.players = players;
-                self.dirty |= topic::PLAYERS;
+            Msg::Players(snapshot) => {
+                let changed = st.media_target != snapshot.target.unwrap_or_default() || st.selection != snapshot.selection;
+                if changed || st.players != snapshot.players {
+                    let can_toggle = st.player_can_toggle();
+                    let empty = st.players.is_empty();
+                    st.players = snapshot.players;
+                    st.media_target = snapshot.target.unwrap_or_default();
+                    st.selection = snapshot.selection;
+                    if can_toggle != st.player_can_toggle() || empty != st.players.is_empty() {
+                        self.dirty |= topic::MEDIA;
+                    }
+                    self.dirty |= topic::PLAYERS;
+                }
+                if changed || snapshot.rejected || st.track != snapshot.track {
+                    self.message(Msg::Track(snapshot.track));
+                }
+                if snapshot.rejected {
+                    self.say(tr("Player did not accept the command"), "");
+                }
             }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
@@ -1044,7 +1206,17 @@ impl App {
             Msg::Levels(v) => {
                 st.levels = v;
                 for s in self.screens.iter().filter(|s| s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
+                    s.levels(&v, self.motion.level(false));
+                }
+            }
+            Msg::Mic((state, reply)) => {
+                let failed = st.mic.update(state, reply);
+                if st.mic.pending.is_none() {
+                    self.cancel(Tick::MicTimeout);
+                }
+                self.dirty |= topic::SOUND;
+                if failed {
+                    self.say(tr("Microphone state not confirmed"), "");
                 }
             }
             Msg::Sound(mut s) => {
@@ -1060,12 +1232,7 @@ impl App {
                     self.dirty |= topic::SOUND;
                 }
             }
-            Msg::Net(n) => {
-                if st.net != n {
-                    st.net = n;
-                    self.dirty |= topic::NET;
-                }
-            }
+            Msg::Net(n) => self.network(n),
             Msg::Screens(v) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
@@ -1200,11 +1367,11 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
-            Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
-                    crate::search::sort(&mut st.results);
+            Msg::Files(generation, q, v) => {
+                if crate::search::receive(st, generation, &q, &v) {
+                    if self.shown.menu.is_none() {
+                        self.show_focus(None);
+                    }
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1289,6 +1456,26 @@ impl App {
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
+            }
+            Msg::ModZip(op, result) => {
+                let r = &mut self.st.mods;
+                if r.checking.is_some() && r.operation == op {
+                    r.checking = None;
+                    r.new_layout();
+                    match result {
+                        Some(Ok(c)) => {
+                            r.candidate = Some(c);
+                            r.restore = Some(0.);
+                        }
+                        Some(Err(e)) => {
+                            r.notice = Some(e);
+                            r.restore = Some(0.);
+                        }
+                        None => r.restore = Some(r.scroll),
+                    }
+                    self.show_focus(None);
+                    self.dirty |= topic::VIEW;
+                }
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
@@ -1391,13 +1578,14 @@ impl App {
             return;
         }
         // The shell itself may have started while CS2 owned the display.
-        let before = self.before;
+        let (before, before_pid) = (self.before, self.before_pid);
         let setup = self.shown.panel.as_ref().filter(|p| matches!(p.what, What::Welcome(_))).cloned();
         let start = self.panel() == Some(&What::Start) && wins::cs2_window(before) && self.screens.iter().any(|s| s.owns_input(front));
         self.start_over();
         if start && !self.screens.is_empty() {
             self.open(What::Start, Some(self.here()), None);
             self.before = before;
+            self.before_pid = before_pid;
         } else if let Some(p) = setup.filter(|_| !self.screens.is_empty()) {
             self.open(p.what, Some(p.monitor), None);
         }
@@ -1423,7 +1611,12 @@ impl App {
     }
 
     pub fn start_over(&mut self) {
+        self.cancel_drag_hover();
+        if matches!(self.panel(), Some(What::Start | What::Palette)) {
+            self.close(true);
+        }
         self.cancel_music_fold();
+        self.spotify.park(self.link_host());
         self.music.hide();
         for web in self.pinned_web.values() {
             web.hide();
@@ -1469,7 +1662,14 @@ impl App {
         self.look_around();
     }
 
-    fn take_keys(&self) {
+    pub fn sync_palette(&mut self) {
+        let enabled = self.desktop_ready() && self.visible && self.game.is_none();
+        let host = self.host;
+        self.st.palette_key.update(self.st.cfg.search.palette_hotkey.then_some(self.st.cfg.search.palette_shortcut), enabled, |id, on| win::palette_key(host, id, on));
+        self.dirty |= topic::VIEW;
+    }
+    fn take_keys(&mut self) {
+        self.sync_palette();
         let g = &self.st.cfg.general;
         let on = self.desktop_ready() && self.game.is_none();
         let start = self.owns_taskbar() && self.game == Some(Game::Cs2) && g.win_key;
@@ -1561,15 +1761,19 @@ impl App {
         self.later(Tick::Apps, ms);
     }
     fn refresh_search(&mut self) {
-        if self.panel() != Some(&What::Start) {
+        if !matches!(self.panel(), Some(What::Start | What::Palette)) {
             return;
         }
         let q = self.st.draft(Field::Search).to_string();
         if q.trim().is_empty() {
             return;
         }
-        self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+        let next = crate::search::refresh(&self.st, &q, &self.st.results);
+        crate::search::replace(&mut self.st, next);
+        if self.shown.menu.is_none() {
+            self.show_focus(None);
+        }
+        self.dirty |= topic::SEARCH;
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -1579,7 +1783,11 @@ impl App {
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let mut folders = st.cfg.bar.start_folders.clone();
+        for folder in &mut folders {
+            folder.members = mend(&folder.members);
+        }
+        self.set(|c| (c.bar.pins, c.bar.start_pins, c.bar.start_folders) = (bar, start, folders));
     }
 
     /// Catalog, shortcut, pin and order changes always require a fresh match.
@@ -1642,6 +1850,7 @@ impl App {
         if self.st.wins != list {
             self.dirty |= topic::APPS;
             self.st.wins = list;
+            self.refresh_search();
         }
         self.activated();
         if let Some(p) = &self.passing {
@@ -1716,6 +1925,7 @@ impl App {
         self.set_game(None);
         self.open(What::Start, Some(self.here()), None);
         self.before = h;
+        self.before_pid = wins::pid(util::hwnd(self.before));
     }
 
     /// Step aside on screens where something covers everything.
@@ -1846,7 +2056,8 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.bar_on(monitor).shows(BarPart::VolumePopup) && st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.bar_on(monitor).shows(BarPart::VolumePopup) && st.volume_until.is_some_and(|t| t > now)
+            || !full && (st.low_visible(monitor, now) || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1902,7 +2113,27 @@ impl App {
         self.shown.panel.as_ref().map(|p| &p.what)
     }
     fn set_panel(&mut self, panel: Option<Panel>) -> Option<Panel> {
+        if !panel.as_ref().is_some_and(|p| matches!(&p.what,What::Windows(id) if self.st.drag.aim.as_ref().is_some_and(|a|matches!(&a.goal,crate::input::drag_hover::Goal::App(src,_) if src==id)))) {
+            self.cancel_drag_hover();
+        }
+        if matches!(self.panel(), Some(What::Start | What::Palette)) {
+            self.st.start = Default::default();
+            self.cancel(Tick::FolderPreview);
+            crate::search::invalidate(&mut self.st);
+            self.cancel(Tick::Files);
+        }
+        let sources = panel.as_ref().is_some_and(|p| p.what == What::MediaSources);
+        if sources != (self.panel() == Some(&What::MediaSources)) {
+            if sources {
+                self.st.locate = Some(PanelFocus::Source);
+                self.st.source_back = self.panel().filter(|w| matches!(w, What::Player | What::Home(_))).cloned();
+            } else {
+                self.st.source_back = None;
+            }
+            let _ = self.to.media.send(media::Cmd::List(sources));
+        }
         let watching = self.panel() == Some(&What::Quick(Quick::Bluetooth));
+        self.st.palette = panel.as_ref().is_some_and(|p| p.what == What::Palette);
         let previous = std::mem::replace(&mut self.shown.panel, panel);
         if resources::is_comparison(self.panel()) {
             self.measure_resources();
@@ -1932,6 +2163,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if matches!(what, What::Settings(_)) {
+            self.st.mods.reset_card();
+        }
         if self.panel() == Some(&What::Settings(Page::Look)) && what != What::Settings(Page::Look) {
             self.st.appearance.cancel();
         }
@@ -1983,6 +2217,7 @@ impl App {
         if matches!(what, What::Welcome(_)) {
             if !matches!(self.panel(), Some(What::Welcome(_))) {
                 self.st.setup_glass = false;
+                self.st.practice = Default::default();
                 self.st.editing_display = None;
             }
             self.hover_music(false);
@@ -1998,7 +2233,7 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather => Island::Status,
-            What::Start | What::Windows(_) => Island::Apps,
+            What::Start | What::Palette | What::Windows(_) => Island::Apps,
             _ => crate::overlay::panel_owner(&what).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
@@ -2044,6 +2279,7 @@ impl App {
                 if front != h {
                     if !self.screens.iter().any(|s| s.owns_input(front)) {
                         self.before = front;
+                        self.before_pid = wins::pid(util::hwnd(self.before));
                     }
                     win::focus(h);
                 }
@@ -2102,12 +2338,12 @@ impl App {
         let watch = matches!(w, What::Quick(Quick::Sound) | What::Home(_) | What::Player) || self.shown.pin_for(&What::Player).is_some();
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
-            What::Start => {
+            What::Start | What::Palette => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
-                (self.st.results, self.st.selected) = (vec![], 0);
+                crate::search::edited(&mut self.st);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
-                if self.st.cfg.search.recent {
+                if !self.st.palette && self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
             }
@@ -2172,6 +2408,7 @@ impl App {
         let Some(index) = self.shown.pinned.iter().position(|p| p.slot == slot) else { return };
         let pin = self.shown.pinned.remove(index);
         if matches!(pin.panel.what, What::Settings(_)) {
+            self.st.mods.reset_card();
             self.st.appearance.cancel();
             self.st.edit_tiles = false;
             if self.panel().is_none() {
@@ -2209,6 +2446,7 @@ impl App {
         self.shown.tip = None;
         let Some(p) = self.set_panel(None) else { return };
         if matches!(p.what, What::Settings(_)) {
+            self.st.mods.reset_card();
             self.st.appearance.cancel();
             self.st.edit_tiles = false;
         }
@@ -2240,10 +2478,11 @@ impl App {
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
-        if back && self.before != 0 && self.screens.iter().any(|s| s.owns_input(mine)) && wins::exists(self.before) {
-            wins::activate(self.before);
+        if back && self.before != 0 && self.screens.iter().any(|s| s.owns_input(mine)) {
+            crate::search::activate_window(self.before, self.before_pid);
         }
         self.before = 0;
+        self.before_pid = 0;
     }
 
     pub fn finish_setup(&mut self) {
@@ -2271,9 +2510,16 @@ impl App {
             }
             return;
         }
+        if self.panel() == Some(&What::Welcome(SetupStep::Resources)) && self.st.resources.pending {
+            self.dirty |= topic::VIEW;
+            if self.st.resources.progress() < 1. {
+                self.after(Tick::SetupAnimation, 16);
+            }
+            return;
+        }
         let opening = self.panel() == Some(&What::Welcome(SetupStep::Intro));
         let preview = self.shown.showing(&What::Settings(Page::Look)) || matches!(self.panel(), Some(What::Welcome(SetupStep::Appearance | SetupStep::Panel)));
-        let intro = self.st.intro_started.is_some_and(|t| t.elapsed() < welcome::INTRO_TIME);
+        let intro = self.st.intro_started.is_some_and(|t| t.elapsed() < self.motion.intro().duration);
         self.dirty |= topic::VIEW;
         if !self.motion.reduced && (opening && intro || preview && !self.st.preview_edge.settled(Instant::now())) {
             self.after(Tick::SetupAnimation, 16);
@@ -2300,6 +2546,7 @@ impl App {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 if wins::foreground() != h {
                     self.before = wins::foreground();
+                    self.before_pid = wins::pid(util::hwnd(self.before));
                     win::focus(h);
                 }
             }
@@ -2329,6 +2576,50 @@ impl App {
         }
         self.dirty |= topic::NOTES;
     }
+    fn network(&mut self, n: net::Net) {
+        if self.st.net == n {
+            return;
+        }
+        // The worker has just refreshed the baseline after enabling alerts or
+        // changing their threshold. Earlier queued network updates were cached.
+        if self.st.net.alert_epoch != n.alert_epoch {
+            self.st.charge = Default::default();
+        }
+        self.st.net = n;
+        self.dirty |= topic::NET;
+        let alerts = &self.st.cfg.alerts;
+        if !alerts.bluetooth_low {
+            return;
+        }
+        let devices = &self.st.net.devices;
+        if self.st.device_low.as_ref().is_some_and(|d| !devices.iter().any(|v| v.connected && v.container == Some(d.key) && v.confirmed && v.battery.is_some_and(|b| b <= alerts.bluetooth_threshold)))
+        {
+            self.st.device_low = None;
+            self.dirty |= topic::PILL;
+        }
+        let mut crossed = Vec::new();
+        for d in devices.iter().filter(|d| d.connected && d.confirmed) {
+            if let (Some(k), Some(level)) = (d.container, d.battery) {
+                if self.st.charge.observe(k, level, alerts.bluetooth_threshold) {
+                    crossed.push((level, k, &d.name));
+                }
+            }
+        }
+        let Some(&(level, key, name)) = crossed.iter().min_by_key(|r| r.0) else { return };
+        if !self.visible || self.game.is_some() || !alerts.in_pill || self.quiet() {
+            return;
+        }
+        if !self
+            .screens
+            .iter()
+            .any(|s| self.st.bar_island(s.m.id, Island::Pill) && self.st.bar_on(s.m.id).quick.bluetooth && !matches!(self.st.pill(s.m.id), Pill::Toast | Pill::Code | Pill::Shot | Pill::Volume))
+        {
+            return;
+        }
+        self.st.device_low = Some(DeviceLow { key, name: name.clone(), level, others: crossed.len() - 1, until: Instant::now() + Duration::from_secs(alerts.seconds as u64) });
+        self.dirty |= topic::PILL;
+    }
+
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
@@ -2657,7 +2948,7 @@ impl App {
             if self.motion.reduced {
                 self.st.preview_edge.set(to);
             } else {
-                self.st.preview_edge.smooth_to(Instant::now(), to, smooth_motion::Tween { duration: Duration::from_millis(330), x1: 0.24, x2: 0.23 });
+                self.st.preview_edge.smooth_to(Instant::now(), to, self.motion.rejoin());
                 self.after(Tick::SetupAnimation, 0);
             }
         }
@@ -2735,6 +3026,26 @@ impl App {
             self.look_around();
         } else if reflow || scaled || was.bar.order != now.bar.order {
             self.reserve();
+        }
+        if was.general.drag_hover_windows != now.general.drag_hover_windows {
+            self.cancel_drag_hover();
+            if self.soft && matches!(self.panel(), Some(What::Windows(_))) {
+                self.close(false);
+            }
+            for s in &mut self.screens {
+                s.mask(&self.st);
+            }
+            if !now.general.drag_hover_windows {
+                self.later(Tick::DragRelease, 60);
+            }
+        }
+        if (was.alerts.bluetooth_low, was.alerts.bluetooth_threshold) != (now.alerts.bluetooth_low, now.alerts.bluetooth_threshold) {
+            self.st.device_low = None;
+            self.st.charge = Default::default();
+            let _ = self.to.net.send(net::Cmd::ChargeAlerts(now.alerts.bluetooth_low));
+        }
+        if was.search.palette_hotkey != now.search.palette_hotkey || was.search.palette_shortcut != now.search.palette_shortcut {
+            self.sync_palette();
         }
         if was.general.space_keys != now.general.space_keys || was.spaces.len() != now.spaces.len() {
             self.take_keys();
@@ -2814,9 +3125,12 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.cancel_drag_hover();
+        self.st.palette_key.sync(None, |id, on| win::palette_key(self.host, id, on));
         self.drop_mod_web();
         self.pinned_web.clear();
         self.st.mods.items.clear();
+        self.stop_spotify();
         self.music = Default::default();
         self.screen_time();
         self.save();
@@ -3773,5 +4087,548 @@ fn v13_desktop_controls() -> Result<()> {
     app.save();
     assert_eq!(Config::load(&file("config.toml")).bar, app.st.cfg.bar);
     app.leave();
+    Ok(())
+}
+
+#[test]
+fn palette_query_stale_files_and_selection() {
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
+    let mut st = State::new(Default::default(), look);
+    st.cfg.search.files = true;
+    st.palette = true;
+    let edit = |st: &mut State, q: &str| {
+        st.drafts.insert(Field::Search, TextBox::new(q));
+        crate::search::edited(st);
+    };
+    edit(&mut st, "abc");
+    let old = st.query_generation;
+    edit(&mut st, "def");
+    edit(&mut st, "abc");
+    let file = |n: &str| smooth_platform::files::Hit { name: n.into(), path: format!("C:/{}", n), folder: false };
+    assert!(!crate::search::receive(&mut st, old, "abc", &[file("stale")]));
+    let fresh = st.query_generation;
+    assert!(crate::search::receive(&mut st, fresh, "abc", &[file("two")]));
+    st.selected = 1;
+    let title = st.results[1].title.clone();
+    assert!(crate::search::receive(&mut st, fresh, "abc", &[file("a"), file("two")]));
+    assert_eq!(st.selected, 2);
+    assert_eq!(st.results[2].title, title);
+    st.selected = 1;
+    crate::search::receive(&mut st, fresh, "abc", &[file("a")]);
+    assert!(st.results.get(st.selected).is_none());
+    crate::search::invalidate(&mut st);
+    edit(&mut st, "abc");
+    assert!(!crate::search::receive(&mut st, fresh, "abc", &[file("old")]));
+    for q in [" @x", ">sound", "a", ""] {
+        edit(&mut st, q);
+        assert!(!crate::search::wants_files(&st));
+    }
+    st.cfg.search.files = false;
+    edit(&mut st, "abc");
+    assert!(!crate::search::wants_files(&st));
+}
+
+#[test]
+fn palette_query_reused_handle_is_never_activated() {
+    let mut calls = 0;
+    for owner in [0, 18] {
+        assert!(!crate::search::activate_checked(17, || owner, || calls += 1));
+    }
+    assert_eq!(calls, 0);
+    assert!(crate::search::activate_checked(17, || 17, || calls += 1));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+#[ignore = "Uses a disposable Windows desktop profile"]
+fn palette_ui_desktop_flow() -> Result<()> {
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    let monitor = app.screens[0].m.id;
+    app.st.cfg.search.palette_hotkey = true;
+    app.sync_palette();
+    assert!(app.st.palette_key.active.is_none());
+    app.open(What::Palette, Some(monitor), None);
+    app.st.apps = vec![os::apps::App { id: "demo".into(), name: "Steam".into(), ..Default::default() }];
+    for c in "ыеуфь".chars() {
+        app.typed(c);
+    }
+    app.refresh(topic::ALL);
+    assert_eq!(app.st.results[0].title, "Steam");
+    assert_eq!(app.st.draft(Field::Search), "ыеуфь");
+    app.open_menu(What::Menu(Menu::Bar), monitor, 200., 200.);
+    app.input(Ev::Key(27));
+    assert!(app.shown.menu.is_none() && app.st.palette);
+    app.input(Ev::Key(27));
+    assert!(app.st.draft(Field::Search).is_empty());
+    app.typed('>');
+    for _ in 0..7 {
+        app.input(Ev::Key(40));
+    }
+    app.refresh(topic::ALL);
+    assert_eq!(app.st.selected, 7);
+    app.input(Ev::Key(27));
+    smooth_core::i18n::set_language(smooth_core::config::Lang::Ru);
+    for c in ">звук".chars() {
+        app.typed(c);
+    }
+    assert!(matches!(&app.st.results[0].act, Act::Url(s) if s=="ms-settings:sound"));
+    app.input(Ev::Key(27));
+    for c in "таймер 15".chars() {
+        app.typed(c);
+    }
+    app.input(Ev::Key(13));
+    assert_eq!(app.st.timer.as_ref().unwrap().total, 900);
+    assert!(app.panel().is_none() && !app.timers.iter().any(|t| t.0 == Tick::Files));
+    app.open(What::Palette, Some(monitor), None);
+    assert_eq!(app.st.draft(Field::Search), "");
+    app.input(Ev::Key(27));
+    app.leave();
+    Ok(())
+}
+#[test]
+#[ignore = "Windows hotkey registration on a disposable host"]
+fn palette_ui_windows_register() -> Result<()> {
+    win::register()?;
+    let h = win::host()?;
+    let other = win::host()?;
+    for shortcut in smooth_core::config::PaletteShortcut::ALL {
+        let first = win::palette_key(h, 443, Some(*shortcut));
+        if first.is_ok() {
+            let duplicate = win::palette_key(other, 443, Some(*shortcut));
+            let release = win::palette_key(h, 443, None);
+            assert!(release.is_ok());
+            assert_eq!(duplicate, Err(1409));
+            assert!(win::palette_key(other, 443, Some(*shortcut)).is_ok());
+            assert!(win::palette_key(other, 443, None).is_ok());
+        }
+        if let Err(code) = first {
+            assert_eq!(code, 1409);
+            let mut key = win::PaletteKey::default();
+            key.sync(Some(*shortcut), |_, _| Err(code));
+            assert_eq!(key.error, Some(1409));
+            assert!(key.active.is_none());
+            eprintln!("{} conflict 1409", shortcut.label());
+        } else {
+            eprintln!("{} registered, conflict and release verified", shortcut.label());
+        }
+    }
+    win::destroy(h);
+    win::destroy(other);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Disposable Windows desktop with test Start pins"]
+fn start_folder_desktop_flow() -> Result<()> {
+    use smooth_core::start::{Edit, StartTile};
+    use win::Button;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    app.set(|c| {
+        c.look.animations = false;
+        c.bar.pins = Some(["editor", "terminal", "browser"].map(String::from).to_vec());
+        c.bar.start_pins = None;
+    });
+    let original = app.st.cfg.clone();
+    app.open(What::Start, None, None);
+    app.settle();
+    let drag = |app: &mut App, src: usize, dest: usize, hold: bool| {
+        let s = &app.screens[0];
+        let h = s.input;
+        let pos = |n| {
+            let r = s.spot(Slot::Pop, Place::Body(n)).unwrap().1;
+            ((r.cx() * s.scale).round() as i32, (r.cy() * s.scale).round() as i32)
+        };
+        let (x, y) = pos(src);
+        let (a, b) = pos(dest);
+        app.input(Ev::Press(h, Button::Left, x, y));
+        app.input(Ev::Move(h, a, b));
+        if hold {
+            app.tick(Tick::FolderPreview);
+        }
+        app.input(Ev::Release(h, Button::Left, a, b));
+        app.settle();
+    };
+    drag(&mut app, 0, 1, false);
+    assert!(app.st.cfg.bar.start_pins.is_none());
+    drag(&mut app, 0, 1, true);
+    assert_eq!(app.st.field, Some(Field::FolderName));
+    for c in "Работа".chars() {
+        app.typed(c);
+    }
+    app.input(Ev::Key(13));
+    app.settle();
+    assert_eq!(app.st.cfg.bar.start_folders[0].name, "Работа");
+    drag(&mut app, 1, 0, false);
+    let id = app.st.cfg.bar.start_folders[0].id.clone();
+    let path = file("config.toml");
+    let mut stored = Config::load_desktop(&path);
+    assert_eq!(stored.bar.start_folders[0].members, ["terminal", "editor", "browser"]);
+    assert_eq!(stored.bar.pins, original.bar.pins);
+    assert_eq!(stored.bar.icons, original.bar.icons);
+    assert_eq!(stored.bar.displays, original.bar.displays);
+    // Mod slots only exist in memory. Recreate them from the saved ID
+    // positions before comparing the complete bar, as on a normal restart.
+    let (packages, errors) = crate::mods::package::catalog(&mut stored, &crate::mods::package::directory(), &util::data_dir());
+    let _registry = crate::mods::Registry::from_packages(&mut stored, packages, errors);
+    assert_eq!(stored.bar.order, original.bar.order);
+    app.act(Act::StartTile(StartTile::Folder(id.clone())), app.keyboard());
+    app.settle();
+    app.input(Ev::Key(27));
+    app.settle();
+    assert!(app.st.start.folder.is_none());
+    app.organize(Edit::Ungroup(id));
+    assert!(app.st.cfg.bar.start_folders.is_empty());
+    assert_eq!(crate::views::start::pinned(&app.st), ["terminal", "editor", "browser"]);
+    app.leave();
+    Ok(())
+}
+
+#[test]
+#[ignore = "Synthetic Start results and disposable profile"]
+fn start_folder_name_enter_has_priority_over_results() -> Result<()> {
+    use smooth_core::start::Edit;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    app.st.cfg.bar.start_pins = Some(vec!["A".into(), "B".into()]);
+    app.open(What::Start, None, None);
+    for c in "timer 15".chars() {
+        app.typed(c);
+    }
+    app.organize(Edit::Create("B".into(), "A".into(), String::new()));
+    app.typed('X');
+    app.input(Ev::Key(13));
+    assert!(app.st.timer.is_none());
+    assert_eq!(app.st.cfg.bar.start_folders[0].name, "X");
+    app.leave();
+    Ok(())
+}
+
+#[test]
+#[ignore = "Synthetic replacement of a focused palette row"]
+fn palette_ui_tab_no_fallthrough() -> Result<()> {
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+
+    app.set(|c| c.look.animations = false);
+    app.open(What::Palette, None, None);
+    for c in "timer 1".chars() {
+        app.typed(c);
+    }
+    app.settle();
+    app.input(Ev::Key(9));
+    let next = crate::search::results(&app.st, "timer 2");
+    crate::search::replace(&mut app.st, next);
+    app.dirty |= topic::ALL;
+    app.settle();
+    app.input(Ev::Key(13));
+    assert!(app.st.timer.is_none());
+    app.leave();
+    Ok(())
+}
+
+#[test]
+#[ignore = "Isolated Windows desktop with synthetic media, microphone and Bluetooth"]
+fn devices_scene_desktop_routes_and_cycles() -> Result<()> {
+    use smooth_core::{
+        config::{Lang, QuickTile},
+        media::{Selection, Target},
+        microphone::MicState,
+    };
+    use std::sync::mpsc::channel;
+    assert!(util::home_override().is_some() && !util::data_dir().exists());
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let mut app = App::new(Run { trial: true, hands_off: true, screens: 0 })?;
+    let (a, audio) = channel();
+    let (b, network) = channel();
+    let (m, media) = channel();
+    app.to.audio = a;
+    app.to.net = b;
+    app.to.media = m;
+    app.shown = Shown::default();
+    let id = app.screens[0].m.id;
+    app.set(|cfg| {
+        cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        cfg.bar.quick.order.insert(0, QuickTile::Microphone);
+        cfg.alerts.bluetooth_low = true;
+        cfg.alerts.in_pill = true;
+        cfg.general.language = Lang::Ru;
+    });
+    let track = media::Track {
+        app: "Music".into(),
+        title: "City".into(),
+        artist: String::new(),
+        cover: None,
+        playing: true,
+        position: 0.,
+        duration: 300.,
+        at: Instant::now(),
+        can_next: true,
+        can_prev: true,
+        can_seek: true,
+        sources: 3,
+    };
+    let mut snapshot = media::Snapshot {
+        players: (1..=3)
+            .map(|key| media::Player { key, app: if key == 1 { "Music" } else { "Browser" }.into(), title: format!("song {key}"), playing: true, can_prev: true, can_next: true, can_play_pause: true })
+            .collect(),
+        selection: Selection::Selected(1),
+        target: Some(Target(1, 1)),
+        track: Some(track),
+        rejected: false,
+    };
+    app.message(Msg::Players(snapshot.clone()));
+    let input = |generation, muted| MicState::Ready { id: "fixture".into(), name: "USB".into(), generation, muted };
+    app.message(Msg::Mic((input(1, false), None)));
+    let batch = |level: u8| net::Net {
+        bluetooth: Some(true),
+        devices: (1..=2).map(|k| net::Bluetooth { name: format!("Device {k}"), address: Some(k), container: Some(k.into()), battery: Some(level), confirmed: true, connected: true }).collect(),
+        ..Default::default()
+    };
+    app.message(Msg::Net(batch(21)));
+    app.settle();
+    let route = |app: &mut App, query: &str, w: What| {
+        app.open(What::Palette, Some(id), None);
+        for c in query.chars() {
+            app.typed(c);
+        }
+        app.settle();
+        app.input(Ev::Key(13));
+        app.settle();
+        assert_eq!(app.panel(), Some(&w), "{query}");
+    };
+    route(&mut app, ">плееры", What::MediaSources);
+    let focused = |app: &App| {
+        let (input, slot, p) = app.focus?;
+        let (spot, _) = app.screens.iter().find(|s| s.input == input)?.spot(slot, p)?;
+        Some(spot.act.clone())
+    };
+    assert!(matches!(focused(&app), Some(Act::Media(media::Cmd::Select(Selection::Selected(1))))));
+    assert!(!media.try_iter().any(|c| matches!(c, media::Cmd::Press(..) | media::Cmd::Select(_))));
+    app.input(Ev::Key(40));
+    assert!(matches!(focused(&app), Some(Act::Media(media::Cmd::Select(Selection::Selected(2))))));
+    let removed = snapshot.players.remove(1);
+    app.message(Msg::Players(snapshot.clone()));
+    app.settle();
+    assert!(app.focus.is_none());
+    app.input(Ev::Key(13));
+    assert!(!media.try_iter().any(|c| matches!(c, media::Cmd::Select(_))));
+    snapshot.players.insert(1, removed);
+    app.message(Msg::Players(snapshot.clone()));
+    app.settle();
+    app.focus_matching(|a| matches!(a, Act::Media(media::Cmd::Select(Selection::Selected(3)))));
+    assert!(app.focus.is_some());
+    snapshot.players.reverse();
+    app.message(Msg::Players(snapshot.clone()));
+    app.settle();
+    app.input(Ev::Key(13));
+    app.settle();
+    assert!(media.try_iter().any(|c| c == media::Cmd::Select(Selection::Selected(3))));
+    app.open(What::Player, Some(id), None);
+    app.settle();
+    app.open(What::MediaSources, Some(id), None);
+    app.settle();
+    app.input(Ev::Key(27));
+    app.settle();
+    assert_eq!(app.panel(), Some(&What::Player));
+    app.focus_matching(|a| matches!(a, Act::Media(media::Cmd::Press(_, media::Button::Pause))));
+    app.input(Ev::Key(13));
+    let log = media.try_iter().filter(|c| matches!(c, media::Cmd::Press(..))).collect::<Vec<_>>();
+    assert_eq!(log, [media::Cmd::Press(Target(1, 1), media::Button::Pause)]);
+    assert!(app.st.track.as_ref().unwrap().playing);
+    route(&mut app, ">микрофон", What::Quick(Quick::Sound));
+    assert!(!audio.try_iter().any(|c| matches!(c, audio::Cmd::Mic(..))));
+    app.input(Ev::Key(13));
+    app.input(Ev::Key(13));
+    app.settle();
+    let mut requests = audio.try_iter().filter_map(|c| if let audio::Cmd::Mic(r, _) = c { Some(r) } else { None });
+    let request = requests.next().expect("explicit mute");
+    assert!(request.muted && requests.next().is_none());
+    let confirming = Instant::now();
+    app.message(Msg::Mic((input(1, true), Some(request))));
+    app.settle();
+    eprintln!("synthetic mic reply to settle {:?}", confirming.elapsed());
+    assert!(!app.st.mic.request().unwrap().muted);
+    app.open(What::Quick(Quick::Main), Some(id), None);
+    app.settle();
+    app.focus_matching(|a| matches!(a, Act::Mic(_)));
+    assert!(matches!(focused(&app), Some(Act::Mic(_))));
+    app.input(Ev::Key(13));
+    let enable = audio.try_iter().find_map(|c| if let audio::Cmd::Mic(r, _) = c { Some(r) } else { None }).unwrap();
+    assert!(!enable.muted);
+    app.message(Msg::Mic((input(2, true), None)));
+    app.message(Msg::Mic((input(1, false), Some(enable))));
+    assert!(matches!(app.st.mic.state, MicState::Ready { generation: 2, muted: true, .. }));
+    route(&mut app, ">заряд", What::Quick(Quick::Bluetooth));
+    assert!(matches!(focused(&app), Some(Act::DeviceInfo(Some(_)))));
+    assert!(!network.try_iter().any(|c| matches!(c, net::Cmd::BluetoothPower(_) | net::Cmd::BluetoothDevice(_))));
+    app.close(false);
+    // The failed confirmation takes priority. Do not replay a missed alert.
+    app.message(Msg::Net(batch(20)));
+    app.settle();
+    assert_eq!(app.st.pill(id), Pill::Toast);
+    assert!(app.st.device_low.is_none());
+    app.st.toast.as_mut().unwrap().until = Instant::now();
+    app.tick(Tick::Pill);
+    assert_eq!(app.st.pill(id), Pill::Media);
+    app.message(Msg::Net(batch(25)));
+    app.message(Msg::Net(batch(21)));
+    app.message(Msg::Net(batch(20)));
+    app.settle();
+    assert_eq!(app.st.pill(id), Pill::DeviceLow);
+    assert_eq!(app.st.device_low.as_ref().unwrap().others, 1);
+    app.st.device_low.as_mut().unwrap().until = Instant::now();
+    app.tick(Tick::Pill);
+    assert_eq!(app.st.pill(id), Pill::Media);
+    app.message(Msg::Net(batch(25)));
+    app.message(Msg::Net(batch(0)));
+    app.settle();
+    assert_eq!(app.st.pill(id), Pill::DeviceLow);
+    let mut unplugged = batch(0);
+    unplugged.devices.clear();
+    app.message(Msg::Net(unplugged));
+    assert!(app.st.device_low.is_none());
+    app.message(Msg::Net(batch(26)));
+    app.st.cfg.alerts.do_not_disturb = true;
+    app.message(Msg::Net(batch(18)));
+    app.st.cfg.alerts.do_not_disturb = false;
+    app.message(Msg::Net(batch(17)));
+    assert!(app.st.device_low.is_none());
+    let _ = network.try_iter().count();
+    for w in [What::MediaSources, What::Quick(Quick::Sound), What::Quick(Quick::Bluetooth)] {
+        let mut ms = Vec::new();
+        for j in 0..50 {
+            let start = Instant::now();
+            app.open(w.clone(), Some(id), None);
+            app.settle();
+            assert_eq!(app.panel(), Some(&w));
+            if j >= 20 {
+                ms.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            app.close(false);
+            app.settle();
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!("{w:?}: 50 cycles, last 30 settle p95 {:.3} ms", ms[28]);
+    }
+    let balance = |on| if on { 1i32 } else { -1 };
+    assert_eq!(network.try_iter().map(|c| if let net::Cmd::WatchBluetooth(v) = c { balance(v) } else { 0 }).sum::<i32>(), 0);
+    assert_eq!(media.try_iter().map(|c| if let media::Cmd::List(v) = c { balance(v) } else { 0 }).sum::<i32>(), 0);
+    assert!(!audio.try_iter().any(|c| matches!(c, audio::Cmd::Mic(..))));
+    app.leave();
+    Ok(())
+}
+
+#[test]
+#[ignore = "Two private Windows media controls, no audio stream"]
+fn media_source_windows_two_sessions() -> Result<()> {
+    use smooth_core::media::Selection;
+    use std::sync::{mpsc::channel, Arc};
+    use windows::Foundation::TypedEventHandler;
+    use windows::Media::*;
+    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+    }
+    win::register()?;
+    let factory = windows::core::factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+    let prefix = format!("Layers test {} ", std::process::id());
+    let titles = [format!("{prefix}A"), format!("{prefix}B")];
+    let (events, buttons) = channel();
+    let mut fixtures = Vec::new();
+    for (i, title) in titles.iter().enumerate() {
+        let host = win::host()?;
+        let controls: SystemMediaTransportControls = unsafe { factory.GetForWindow(util::hwnd(host))? };
+        let updater = controls.DisplayUpdater()?;
+        updater.SetType(MediaPlaybackType::Music)?;
+        updater.MusicProperties()?.SetTitle(&windows::core::HSTRING::from(title))?;
+        updater.Update()?;
+        let out = events.clone();
+        let token = controls.ButtonPressed(&TypedEventHandler::<SystemMediaTransportControls, SystemMediaTransportControlsButtonPressedEventArgs>::new(move |_, args| {
+            if args.ok()?.Button()? == SystemMediaTransportControlsButton::Pause {
+                let _ = out.send(i);
+            }
+            Ok(())
+        }))?;
+        controls.SetIsPlayEnabled(true)?;
+        controls.SetIsPauseEnabled(true)?;
+        controls.SetIsEnabled(true)?;
+        controls.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
+        fixtures.push((host, controls, token));
+    }
+    let (send, recv) = channel();
+    let tx = media::start(Arc::new(move |s| {
+        let _ = send.send(s);
+    }));
+    tx.send(media::Cmd::List(true)).unwrap();
+    let start = Instant::now();
+    let mut selected = None;
+    let mut sent = false;
+    let mut log = vec![];
+    while start.elapsed() < Duration::from_secs(8) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        for snapshot in recv.try_iter() {
+            if selected.is_none() && titles.iter().all(|title| snapshot.players.iter().filter(|p| &p.title == title).count() == 1) {
+                let a = snapshot.players.iter().find(|p| p.title == titles[0]).unwrap().key;
+                eprintln!("Both fixture titles available at {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
+                selected = Some(a);
+                tx.send(media::Cmd::Select(Selection::Selected(a))).unwrap();
+            }
+            let Some(target) = snapshot.target else { continue };
+            if !sent && selected == Some(target.0) && selected.map(Selection::Selected) == Some(snapshot.selection) && snapshot.track.as_ref().is_some_and(|t| t.title == titles[0]) {
+                tx.send(media::Cmd::Press(target, media::Button::Pause)).unwrap();
+                sent = true;
+            }
+        }
+        log.extend(buttons.try_iter());
+        if !log.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for (host, controls, token) in fixtures {
+        controls.RemoveButtonPressed(token)?;
+        controls.SetIsEnabled(false)?;
+        win::destroy(host);
+    }
+    assert!(selected.is_some(), "Windows did not publish both fixture sessions");
+    assert!(sent, "no confirmed selection");
+    assert_eq!(log, [0]);
+    eprintln!("Pause received by A once, B zero");
     Ok(())
 }

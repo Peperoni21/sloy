@@ -12,6 +12,7 @@ name = "layers"
 path = "src/main.rs"
 
 [dependencies]
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true

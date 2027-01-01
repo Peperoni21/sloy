@@ -8,6 +8,7 @@ use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::start::{Board, Edit, StartTile};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
@@ -25,6 +26,25 @@ pub struct At {
 }
 
 impl App {
+    pub(crate) fn complete_gesture(&mut self, gesture: Gesture) {
+        if self.panel() != Some(&What::Welcome(SetupStep::Guide)) {
+            return;
+        }
+        self.st.practice.active = Some(gesture);
+        self.st.practice.done[gesture as usize] = true;
+        if self.st.cfg.general.startup_sound && !self.run.hands_off {
+            crate::brand::play(if gesture == Gesture::Move { crate::brand::Cue::Snap } else { crate::brand::Cue::Tap });
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    fn demonstrate_gesture(&mut self, gesture: Gesture) {
+        if gesture == Gesture::Move {
+            self.st.practice.offset = if self.st.practice.offset.0 > 0. { (-48., -9.) } else { (60., 12.) };
+        }
+        self.complete_gesture(gesture);
+    }
+
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
@@ -108,6 +128,12 @@ impl App {
             Act::Mod(action) => self.mods_action(action, at),
             Act::Music(command) => self.music_command(command),
             Act::FinishSetup => self.finish_setup(),
+            Act::Practice(gesture) => self.demonstrate_gesture(gesture),
+            Act::DragPracticeWidget { .. } => self.demonstrate_gesture(Gesture::Move),
+            Act::ResetPractice => {
+                self.st.practice = Default::default();
+                self.dirty |= topic::VIEW;
+            }
             Act::SetupGlass => {
                 self.st.setup_glass ^= true;
                 self.dirty |= topic::VIEW;
@@ -132,14 +158,25 @@ impl App {
                 v.retain(|p| *p != id);
                 self.set(|c| c.bar.pins = Some(v));
             }
-            Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
-                }
-                self.set(|c| c.bar.start_pins = Some(v));
+            Act::StartPin(id, on) => self.organize(Edit::Pin(id, on)),
+            Act::StartTile(StartTile::App(id)) => self.launch(id, false),
+            Act::StartTile(StartTile::Folder(id)) => {
+                self.st.start.scroll = self.screen(at.monitor).and_then(|s| s.surface(Slot::Pop)).map_or(0., |s| s.page.scroll_position());
+                self.st.start.folder = Some(id);
+                self.st.start.naming = None;
+                self.set_field(None);
+                self.show_focus(None);
+                self.dirty |= topic::VIEW;
             }
+            Act::FolderBack => {
+                if self.st.start.naming.take().is_none() {
+                    self.st.start.restore = self.st.start.folder.take();
+                }
+                self.show_focus(None);
+                self.set_field(if self.st.folder().is_some() { None } else { Some(Field::Search) });
+                self.dirty |= topic::VIEW;
+            }
+            Act::Organize(edit) => self.organize(edit),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -177,6 +214,19 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::RetryPalette => {
+                self.st.palette_key.error = None;
+                self.sync_palette();
+            }
+            Act::SearchWindow(h, pid) => {
+                if crate::search::activate_window(h, pid) {
+                    self.close(false);
+                } else {
+                    self.st.selected = usize::MAX;
+                    self.windows();
+                    self.dirty |= topic::SEARCH;
+                }
+            }
             Act::Window(h) => {
                 self.close(false);
                 wins::activate(h);
@@ -186,15 +236,32 @@ impl App {
                 self.after(Tick::Windows, 200);
             }
 
-            Act::Media(c) => {
-                if c == media::Cmd::Toggle {
-                    // Do not wait for the player to answer.
-                    if let Some(t) = &mut self.st.track {
-                        (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
-                        self.dirty |= topic::MEDIA;
-                    }
+            Act::DeviceInfo(_) => {}
+            Act::Charge(id) => {
+                let key = id.or_else(|| self.st.net.devices.iter().filter(|d| d.connected && d.battery.is_some()).min_by_key(|d| d.battery).map(DeviceRow::of));
+                self.open(What::Quick(Quick::Bluetooth), Some(at.monitor), None);
+                self.st.locate = Some(PanelFocus::Battery(key));
+            }
+            Act::LocateMic => {
+                self.open(What::Quick(Quick::Sound), Some(at.monitor), None);
+                self.st.locate = Some(PanelFocus::Microphone);
+            }
+            Act::Mic(request) => {
+                if !self.st.mic.begin(&request) {
+                    return;
                 }
-                let _ = self.to.media.send(c);
+                let _ = self.to.audio.send(audio::Cmd::Mic(request, std::time::Instant::now() + std::time::Duration::from_secs(2)));
+                self.later(Tick::MicTimeout, 2000);
+                self.dirty |= topic::SOUND;
+            }
+            Act::Media(c) => {
+                let select = matches!(c, media::Cmd::Select(_) | media::Cmd::Other);
+                if self.to.media.send(c).is_err() {
+                    self.say(tr("Player did not accept the command"), "");
+                }
+                if select && self.panel() == Some(&What::MediaSources) {
+                    self.back_from_sources();
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -329,7 +396,10 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
-            Act::Result(i) => {
+            Act::Result(i, rev) => {
+                if rev != self.st.result_revision {
+                    return;
+                }
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
                 }
@@ -412,7 +482,7 @@ impl App {
                     return;
                 }
                 let Some(slot) = self.st.mods.shortcut(&id) else { return };
-                if id == crate::mods::package::MUSIC {
+                if crate::mods::package::is_player(&id) {
                     self.act(Act::Open(What::Music), at);
                 } else {
                     self.mods_action(crate::mods::Action::Click(slot), at);
@@ -660,7 +730,7 @@ impl App {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
-        if self.panel() == Some(&What::Start) {
+        if matches!(self.panel(), Some(What::Start | What::Palette)) {
             self.close(true);
         }
     }
@@ -713,6 +783,17 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Settings => {}
+            Field::FolderName => {
+                if text.is_empty() {
+                    return;
+                }
+                let Some(mut edit) = self.st.start.naming.clone() else { return };
+                match &mut edit {
+                    Edit::Rename(_, s) | Edit::Create(_, _, s) => *s = text,
+                    _ => return,
+                }
+                self.organize(edit);
+            }
             Field::SpaceName => {
                 if !text.is_empty() {
                     self.save_space(text);
@@ -831,5 +912,43 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+impl App {
+    pub fn organize(&mut self, edit: Edit) {
+        let folders = &self.st.cfg.bar.start_folders;
+        let initial = match &edit {
+            Edit::Create(_, _, s) if s.is_empty() => Some(tr("New folder").to_string()),
+            Edit::Rename(id, s) if s.is_empty() => folders.iter().find(|f| &f.id == id).map(|f| f.name.clone()),
+            _ => None,
+        };
+        if let Some(label) = initial {
+            self.st.start.naming = Some(edit);
+            let mut field = TextBox::new(&label);
+            field.select_all();
+            self.st.drafts.insert(Field::FolderName, field);
+            self.set_field(Some(Field::FolderName));
+            self.show_focus(None);
+            self.dirty |= topic::VIEW;
+            return;
+        }
+        let mut b = Board::new(&crate::views::start::pinned(&self.st), folders);
+        if b.apply(edit) {
+            let mut draft = self.st.cfg.clone();
+            (draft.bar.start_pins, draft.bar.start_folders) = (Some(b.pins), b.folders);
+            if draft.save(&crate::app::file("config.toml")).is_err() {
+                self.say(tr("Could not save pins. Try again."), "");
+                return;
+            }
+            self.set(|c| *c = draft);
+        }
+        self.st.start.naming = None;
+        if self.st.folder().is_none() {
+            self.st.start.folder = None;
+        }
+        self.set_field(if self.st.folder().is_some() { None } else { Some(Field::Search) });
+        self.show_focus(None);
+        self.dirty |= topic::VIEW;
     }
 }

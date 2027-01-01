@@ -27,3 +27,17 @@ pub fn submissions() -> u64 {
 fn submitted() {
     SUBMISSIONS.set(submissions().wrapping_add(1));
 }
+
+#[cfg(test)]
+fn test_dispatcher() -> windows::core::Result<windows::System::DispatcherQueueController> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::{Com::CoIncrementMTAUsage, WinRT::*};
+    // libtest replaces the STA between tests. Keep COM initialized for the
+    // lifetime of process-wide agile WinRT activation factories, as in the shell.
+    static COM: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        COM.get_or_init(|| CoIncrementMTAUsage().map(|_| ())).clone()?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+    }
+}

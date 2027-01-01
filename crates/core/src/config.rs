@@ -35,6 +35,20 @@ impl Default for PillLayout {
     }
 }
 
+choice!(PaletteShortcut { AltSpace, CtrlShiftSpace });
+impl PaletteShortcut {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AltSpace => "Alt+Space",
+            Self::CtrlShiftSpace => "Ctrl+Shift+Space",
+        }
+    }
+}
+
+fn shortcut<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PaletteShortcut, D::Error> {
+    Ok(toml::Value::deserialize(d)?.try_into().unwrap_or_default())
+}
+
 choice!(Edge { Bottom, Top });
 choice!(HomeTab { Todo, Notes, Stash });
 choice!(
@@ -214,6 +228,7 @@ pub struct General {
     /// Kept for older Smooth builds sharing this profile.
     pub welcomed: bool,
     pub setup_complete: bool,
+    pub drag_hover_windows: bool,
     pub startup_sound: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
@@ -229,6 +244,12 @@ pub struct Look {
     pub start_icon: StartIcon,
     /// Only Liquid may use the monitor as its background. Always opt in.
     pub refract_windows: bool,
+    /// Use the Windows compositor instead of excluding the bar from screen capture.
+    pub share_glass: bool,
+    #[serde(deserialize_with = "optical_switch")]
+    pub ultra_glass: bool,
+    #[serde(deserialize_with = "optical_switch")]
+    pub rtx_glass: bool,
     /// Depth of the lens from 0 (flat) to 1 (strong).
     pub refraction: f32,
     pub liquid_preset: LiquidPreset,
@@ -246,6 +267,18 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+}
+
+/// Accept only an explicit boolean. Preserve the rest of the profile or headless scene
+/// when a newer editor writes an unfamiliar value.
+fn optical_switch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting {
+        Bool(bool),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(matches!(Setting::deserialize(d)?, Setting::Bool(true)))
 }
 
 choice!(BarPart {
@@ -291,7 +324,7 @@ choice!(BarPart {
     ScreenTotal
 });
 
-choice!(QuickTile { Quiet, Focus, Snip, Theme, Picker, Night, Cast, Access });
+choice!(QuickTile { Quiet, Focus, Snip, Theme, Picker, Night, Cast, Access, Microphone });
 
 /// A configurable part of Quick settings. The same item can be edited in the
 /// panel, in its preview, or in the settings list.
@@ -496,8 +529,15 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "supported_folders", skip_serializing_if = "Vec::is_empty")]
+    pub start_folders: Vec<crate::start::StartFolder>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+}
+
+fn supported_folders<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::start::StartFolder>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(value.as_array().into_iter().flatten().filter_map(|v| v.clone().try_into().ok()).collect())
 }
 
 // Keep the supported islands in their original order when opening a profile
@@ -718,6 +758,9 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    pub palette_hotkey: bool,
+    #[serde(deserialize_with = "shortcut")]
+    pub palette_shortcut: PaletteShortcut,
     pub files: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
@@ -727,6 +770,9 @@ pub struct SearchCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Alerts {
+    pub bluetooth_low: bool,
+    #[serde(deserialize_with = "charge_threshold")]
+    pub bluetooth_threshold: u8,
     pub do_not_disturb: bool,
     pub in_pill: bool,
     pub codes: bool,
@@ -786,6 +832,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             setup_complete: false,
+            drag_hover_windows: false,
             startup_sound: true,
             updates: true,
             auto_update: false,
@@ -805,6 +852,9 @@ impl Default for Look {
             glass: Glass::Liquid,
             start_icon: StartIcon::Layers,
             refract_windows: false,
+            share_glass: false,
+            ultra_glass: false,
+            rtx_glass: false,
             refraction: 0.65,
             liquid_preset: LiquidPreset::Layers,
             blur: 1.0,
@@ -868,6 +918,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_folders: vec![],
             tray_pins: vec![],
         }
     }
@@ -893,12 +944,19 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, palette_hotkey: false, palette_shortcut: Default::default(), files: true, recent: true, all_apps: true }
     }
+}
+fn charge_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(match toml::Value::deserialize(d)?.as_integer() {
+        Some(10) => 10,
+        Some(30) => 30,
+        _ => 20,
+    })
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { bluetooth_low: false, bluetooth_threshold: 20, do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -985,10 +1043,28 @@ impl Config {
             spaces: t.get("spaces").and_then(|v| v.clone().try_into().ok()).unwrap_or_default(),
             mods: section(&t, "mods"),
         };
+        // Saved 1.6 layouts always include the tile in order, even when hidden.
+        let migrate = |style: &mut BarStyle, raw: Option<&toml::Value>| {
+            let known = raw.and_then(|v| v.get("quick")).and_then(|v| v.get("order")).and_then(|v| v.as_array()).is_some_and(|v| v.iter().any(|k| k.as_str() == Some("microphone")));
+            if !known && !style.quick.hidden.contains(&QuickTile::Microphone) {
+                style.quick.hidden.push(QuickTile::Microphone);
+            }
+        };
+        let bar = t.get("bar");
+        migrate(&mut c.bar.style, bar);
+        for (id, style) in &mut c.bar.displays {
+            migrate(style, bar.and_then(|v| v.get("displays")).and_then(|v| v.get(id)));
+        }
         c.repair();
         c
     }
     pub fn repair(&mut self) {
+        if let Some(pins) = &mut self.bar.start_pins {
+            let b = crate::start::Board::new(pins, &self.bar.start_folders);
+            (*pins, self.bar.start_folders) = (b.pins, b.folders);
+        } else {
+            self.bar.start_folders.clear();
+        }
         self.spaces.retain_mut(|space| {
             space.name = space.name.trim().chars().take(64).collect();
             space.windows.retain(|w| !w.app.trim().is_empty());
@@ -1050,6 +1126,7 @@ impl Config {
             cfg.general.resource_mode = ResourceMode::Balanced;
             cfg.look.start_icon = StartIcon::Prism;
             cfg.general.startup_sound = false;
+            cfg.general.drag_hover_windows = true;
             cfg.bar.hidden_islands = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Ai];
         }
         cfg
@@ -1101,7 +1178,7 @@ mod tests {
         let mut saved = Config::parse(&toml::to_string(&c).unwrap());
         assert_eq!(saved, c);
         saved.bar.displays.remove("tv");
-        assert_eq!(saved.bar.for_display(Some("tv")).quick, QuickLayout::default());
+        assert_eq!(saved.bar.for_display(Some("tv")).quick, QuickLayout { hidden: vec![Microphone], ..Default::default() });
     }
 
     #[test]
@@ -1152,7 +1229,7 @@ grant="saved"
     fn v13_profile_roundtrip() {
         let mut c = Config::parse(LEGACY);
         assert_eq!(c.bar.order, [Island::Apps, Island::Pill, Island::Status]);
-        assert_eq!(c.bar.quick.hidden, [QuickTile::Focus]);
+        assert_eq!(c.bar.quick.hidden, [QuickTile::Focus, QuickTile::Microphone]);
         assert_eq!(c.mods["focus"].grant, "saved");
         assert_eq!(c.bar.hidden_monitors, ["second"]);
         let file = std::env::temp_dir().join(format!("layers-13-{}.toml", std::process::id()));
@@ -1251,7 +1328,7 @@ grant="saved"
         assert!(!saved.bar.shows_island(Island::Memory));
         saved.bar.displays.remove(key);
         assert_eq!(saved.bar.for_display(Some(key)).icon_size, 22.);
-        assert_eq!(saved.bar.for_display(Some(key)).quick, QuickLayout::default());
+        assert_eq!(saved.bar.for_display(Some(key)).quick, QuickLayout { hidden: vec![QuickTile::Microphone], ..Default::default() });
     }
 
     #[test]
@@ -1539,9 +1616,89 @@ grant="saved"
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
     }
     #[test]
+    fn ultra_migrates_independently_of_the_other_optics() {
+        for (setting, expected) in [("", false), ("ultra_glass = true", true), ("ultra_glass = 'invalid'", false), ("ultra_glass = 1", false)] {
+            let cfg = Config::parse(&format!("[look]\nblur = 0.75\nrefract_windows = true\nliquid_preset = 'smooth'\n{setting}"));
+            assert_eq!(cfg.look.ultra_glass, expected);
+            assert_eq!(cfg.look.blur, 0.75);
+            assert!(cfg.look.refract_windows);
+            assert_eq!(cfg.look.liquid_preset, LiquidPreset::Smooth);
+            assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()), cfg);
+        }
+    }
+
+    #[test]
+    fn rtx_is_opt_in_and_preserves_capture_and_ultra() {
+        for (setting, expected) in [("", false), ("rtx_glass = true", true), ("rtx_glass = 'invalid'", false)] {
+            let cfg = Config::parse(&format!("[look]\nultra_glass = true\nshare_glass = true\n{setting}"));
+            assert_eq!(cfg.look.rtx_glass, expected);
+            assert!(cfg.look.ultra_glass && cfg.look.share_glass && !cfg.look.refract_windows);
+            assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()), cfg);
+        }
+    }
+
+    #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
+}
+
+#[test]
+fn palette_ui_hotkey_opt_in() {
+    let old: Config = toml::from_str("[search]\nfiles = false").unwrap();
+    let on: Config = toml::from_str("[search]\npalette_hotkey = true").unwrap();
+    assert!(!old.search.files);
+    assert!(on.search.palette_hotkey && !old.search.palette_hotkey && !Config::default().search.palette_hotkey);
+}
+
+#[test]
+fn start_folder_round_trip_and_bad_entry() {
+    let mut cfg = Config::parse(
+        r#"[bar]
+pins=["B","A"]
+start_pins=["A","B","C","D","unknown","C"]
+start_folders=[{id="x",name="Работа",members=["A","C"]},{id=3},{id="y",name="Tools",members=["A","B","D"]}]
+"#,
+    );
+    assert_eq!(cfg.bar.start_pins.as_ref().unwrap(), &["A", "C", "B", "D", "unknown"]);
+    let text = toml::to_string(&cfg).unwrap();
+    cfg = Config::parse(&text);
+    assert!(text.contains("Работа") && text.contains("Tools"));
+    assert_eq!(cfg.bar.pins.unwrap(), ["B", "A"]);
+}
+
+#[test]
+fn drag_hover_profile_defaults() {
+    let p = std::env::temp_dir().join(format!("missing-drag-{}.toml", std::process::id()));
+    assert!(Config::load_desktop(&p).general.drag_hover_windows);
+    assert!(!Config::parse("[general]\nstartup_sound=false").general.drag_hover_windows);
+}
+
+#[test]
+fn palette_shortcut_old_and_invalid() {
+    for value in ["", "palette_shortcut = 'unknown'", "palette_shortcut = 123"] {
+        let cfg: Config = toml::from_str(&format!("[search]\npalette_hotkey = true\nfiles = false\n{value}")).unwrap();
+        assert_eq!(cfg.search.palette_shortcut, PaletteShortcut::AltSpace);
+        assert!(cfg.search.palette_hotkey && !cfg.search.files);
+    }
+    let cfg: Config = toml::from_str("[search]\npalette_shortcut = 'ctrl-shift-space'").unwrap();
+    assert_eq!(cfg.search.palette_shortcut, PaletteShortcut::CtrlShiftSpace);
+    assert!(!cfg.search.palette_hotkey);
+}
+
+#[test]
+fn mic_control_migration() {
+    use QuickTile::*;
+    let mut cfg =
+        Config::parse("[bar.quick]\norder=['focus','snip']\nwide=['focus']\nmod_ids=['focus']\n[bar.displays.tv.quick]\nhidden=['quiet','focus','snip','theme','picker','night','cast','access']\n");
+    assert!(cfg.bar.quick.hidden.contains(&Microphone));
+    assert_eq!(cfg.bar.quick.wide, [Focus]);
+    assert_eq!(cfg.bar.quick.mod_ids, ["focus"]);
+    assert_eq!(cfg.bar.displays["tv"].quick.tiles().count(), 0);
+    cfg.bar.quick.set_visible(QuickItem::Action(Microphone), true);
+    assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()), cfg);
+    let new = Config::load_desktop(&std::env::temp_dir().join(format!("new-16-{}", std::process::id())));
+    assert_eq!(new.bar.quick.tiles().last(), Some(Microphone));
 }

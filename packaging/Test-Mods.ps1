@@ -30,7 +30,7 @@ try {
     $Output | Write-Output
     if ($ExitCode -ne 0 -or !($Output -match 'test result: ok\. 1 passed')) { throw 'Test failed or missing (mod_window_layout_moves)' }
     $Index=0
-    foreach ($Case in 'wizard_splash_advances','setup_wizard_reuses','mods_live_toggle','mods_hover_and_native','mod_web_local','mod_worker_timeout','music_live_frames_move','music_webview_keeps','two_monitor_transitions','interface_size_keeps','player_drag_crosses') {
+    foreach ($Case in 'wizard_splash_advances','setup_wizard_reuses','practice_mouse_buttons_and_progress','practice_drag_cancellation_and_edges','practice_keyboard_hints_and_navigation','mod_gallery_live_cycle','mods_live_toggle','mods_hover_and_native','mod_web_local','mod_worker_timeout','music_live_frames_move','music_webview_keeps','two_monitor_transitions','interface_size_keeps','player_drag_crosses') {
         $env:SMOOTH_HOME=Join-Path $Temp ([string]($Index++))
         $env:SLOY_HOME=$env:SMOOTH_HOME
         $Output=& cargo test --offline --locked --profile $CargoProfile -p smooth-shell $Case -- --ignored --nocapture

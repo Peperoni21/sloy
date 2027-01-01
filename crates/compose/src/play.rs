@@ -77,9 +77,11 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
         a.SetDuration(span(time))?;
         v.StartAnimation(name, &a)
     };
-    move_through(h!("Offset.Y"), &[(0.08, 0.0, &fall), (0.36, -up, &rise), (0.64, 0.0, &fall), (0.80, -up * 0.16, &rise), (1.0, 0.0, &fall)])?;
-    move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
-    move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
+    // Compress before launch and just after contact. The rebound is shorter than the first arc.
+    let settle = crate::glass::ease(&c)?;
+    move_through(h!("Offset.Y"), &[(0.09, 0., &fall), (0.38, -up, &rise), (0.68, 0., &fall), (0.82, -up * 0.09, &rise), (0.95, 0., &fall), (1., 0., &settle)])?;
+    move_through(h!("Scale.X"), &[(0.09, 1.055, &fall), (0.22, 0.956, &rise), (0.42, 1., &settle), (0.68, 0.98, &fall), (0.73, 1.056, &rise), (1., 1., &settle)])?;
+    move_through(h!("Scale.Y"), &[(0.09, 0.923, &fall), (0.22, 1.055, &rise), (0.42, 1., &settle), (0.68, 1.025, &fall), (0.73, 0.936, &rise), (1., 1., &settle)])
 }
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
@@ -133,7 +135,7 @@ impl Held {
         // The place below it can still be made out.
         body.SetOpacity(0.92)?;
         if spring.is_some() {
-            scale(&body, Some(1.18), 1.0, spring, Duration::ZERO)?;
+            scale(&body, Some(1.09), 1.0, spring, Duration::ZERO)?;
         }
         let root = gfx.compositor.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&body)?;
@@ -147,7 +149,7 @@ impl Held {
     }
     /// It goes into what it was dropped on.
     pub fn leave(&self, spring: Option<Spring>, time: Duration) -> Result<()> {
-        scale(&self.body, None, 0.35, spring, Duration::ZERO)?;
+        scale(&self.body, None, 0.72, spring, Duration::ZERO)?;
         fade(&self.body, None, 0.0, time, Duration::ZERO)
     }
 }
@@ -166,13 +168,13 @@ pub fn fly(gfx: &Rc<Gfx>, b: &Bitmap, k: f32, from: Rect, to: Rect, radius: f32,
     })?;
     // The way starts slowly and ends fast on one axis, the other way round on the other: a curve.
     let ease = |a: (f32, f32), b: (f32, f32)| c.CreateCubicBezierEasingFunction(Vector2 { X: a.0, Y: a.1 }, Vector2 { X: b.0, Y: b.1 });
-    let (pop, side, down) = (ease((0.2, 0.9), (0.3, 1.0))?, ease((0.5, 0.0), (0.3, 1.0))?, ease((0.6, -0.12), (0.45, 1.0))?);
+    let (pop, side, down) = (ease((0.2, 0.9), (0.3, 1.0))?, ease((0.32, 0.0), (0.34, 1.0))?, ease((0.52, -0.08), (0.46, 1.0))?);
     let small = to.w / from.w.max(1.0);
     let keys = |name: &HSTRING, start: f32, there: f32, end: f32, on: &CubicBezierEasingFunction| -> Result<()> {
         let a = c.CreateScalarKeyFrameAnimation()?;
         if fresh {
             a.InsertKeyFrame(0.0, start)?;
-            a.InsertKeyFrameWithEasingFunction(0.24, there, &pop)?;
+            a.InsertKeyFrameWithEasingFunction(0.19, there, &pop)?;
         } else {
             a.InsertKeyFrame(0.0, there)?;
         }
@@ -214,8 +216,8 @@ pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: 
     v.SetCenterPoint(Vector3 { X: reach, Y: reach, Z: 0.0 })?;
     v.SetBrush(&light(c, col)?)?;
     spot.Children()?.InsertAtTop(&v)?;
-    crate::glass::zoom(&v, Some(0.12), 1.0, time)?;
-    shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
+    crate::glass::zoom(&v, Some(0.08), 1.0, time)?;
+    shine(&v, &[(0.0, 0.58), (0.10, 1.0), (0.38, 0.54), (0.72, 0.11), (1.0, 0.0)], time)?;
     Ok(spot)
 }
 /// Brightness over time.

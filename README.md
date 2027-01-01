@@ -3,31 +3,52 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/layers-demo.gif" width="100%" alt="Layers 1.2 on Windows 11. Control music, start a timer from search, change the volume, find clipboard items and check CPU, GitHub and network widgets.">
-</p>
-
-<p align="center">
   <a href="https://github.com/liqbyte/Layers/releases/latest"><img src="docs/images/download-en.png" alt="Download for Windows 11 x64" height="46"></a>&nbsp;
   <a href="docs/USER-GUIDE.md"><img src="docs/images/guide-en.png" alt="User guide" height="46"></a>&nbsp;
   <a href="docs/MODS.en.md"><img src="docs/images/api-en.png" alt="Build a mod" height="46"></a>
 </p>
 
-# Layers 1.3
+# Layers 1.7.0
 
 **Layers replaces the Windows 11 taskbar.** Hover over an app to see its windows, click the album cover to control playback, or drag a screenshot from the bar into a chat. Arrange the controls on each display and add your own with JavaScript mods.
 
 [Quick start](#quick-start) · [All features](#all-features) · [Mods](#mods) · [Build from source](#build-from-source) · [Release notes](https://github.com/liqbyte/Layers/releases/latest)
 
-**New in the Quick build** — Right-click a slider or action to hide it. Select the pencil to preview the layout for each display.
-
 ## Quick start
 
 1. Download the [Windows 11 x64 ZIP](https://github.com/liqbyte/Layers/releases/latest) and extract the whole archive. Keep `mods` next to `layers.exe`.
-2. Run `layers.exe` and follow the setup wizard. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
+2. Run `layers.exe` and follow the setup wizard. Try dragging a widget with the middle button, test the rendering mode and choose Yandex Music, Spotify or Windows media controls. DeepL, Yandex Music and web panels use Microsoft Edge WebView2 Runtime.
 3. Open **Settings → Overview** for common controls. In **Bar**, choose the screen edge in **Size and position** and the active monitors in **Displays**. Drag the groups of controls into place. Under **Appearance**, pick a theme, material and accent colour.
 
 > [!TIP]
 > Want to try Layers alongside the Windows taskbar first? Open PowerShell in the extracted folder and run `.\layers.exe --try`. Windows keeps its shortcuts in this mode. To bring back a hidden Windows taskbar, run `.\layers.exe --restore`.
+
+**Upgrading from an earlier version?** Quit Layers, extract the new archive to a separate folder and run its `layers.exe`. Keep your existing profile. Older builds may miss this release after the repository rename.
+
+## What's new in 1.7
+
+Open **Settings → Mods → Gallery** to try three offline tools. Arrange the active window with Window tools, record laps with Stopwatch or tally items with Counter. Each card shows the panel and requested permissions before you install it.
+
+![Layers 1.7 Mod Center with Window tools, Stopwatch and Counter](docs/images/1.7/gallery-en.png)
+
+Reverse a panel mid-animation and it keeps its momentum. Buttons respond sooner, and the selection marker slides between tabs. Under **Appearance → Glass**, enable **rtx (Beta)** and press the edge of a capsule. The reflection follows the curve as the glass bends. This requires DXR 1.1. Other GPUs keep standard glass. Ultra glass works independently.
+
+<a href="docs/images/1.7/quick-light-en.png"><img src="docs/images/1.7/quick-light-en.png" width="49%" alt="Light theme with the bar at the top"></a> <a href="docs/images/1.7/quick-dark-en.png"><img src="docs/images/1.7/quick-dark-en.png" width="49%" alt="Dark theme with the bar at the bottom"></a>
+
+## Sound and devices
+
+1. Open **Settings → Start and search → Quick search from the keyboard**. Choose **Alt+Space** or **Ctrl+Shift+Space**. The first takes over the window menu shortcut. If registration fails, check **Active shortcut**, choose another combination or press **Retry**. Turn the switch off to release the keys. New profiles start with it off. Start also has a search button.
+2. Type `>players` or use **Choose player** in Today or the mini player. Select a row to keep controlling that Windows session across track changes. **Next player** cycles through sessions. **Automatic · Windows choice** follows Windows again. Closing the session or restarting Layers restores Automatic. Apps without Windows media controls may be absent or reject a command. The volume slider can cover an entire app. Choosing a session leaves your Yandex Music or Spotify mod unchanged.
+3. Type `>microphone` or open **Win+A → Sound → Communications microphone**. Press **Mute microphone** or **Unmute microphone** to change the default communications input. Wait for confirmation. Apps using other inputs can still pick up sound. The privacy indicator reports access independently. The new tile is last under **More** on a fresh profile. Upgrades keep it hidden on each display. Use **Quick settings → Quick actions** to show or move it.
+4. Type `>charge` or click the battery summary in **Win+A**. Connected devices show a percentage when Windows provides one. Under **Today → Notifications**, turn **Low Bluetooth battery** on or off and choose 10, 20 or 30%. Alerts start off with 20% selected. The first reading sets a baseline. A drop to or below the threshold can alert once. A rise to five points above it arms the next alert. Drivers that omit events may only refresh when you open Quick settings or Bluetooth, reconnect or resume.
+
+The search commands open panels. Use a separate press to change a setting. `>sound` still opens Windows sound settings.
+
+## Search, Start folders and file dragging
+
+- Try `ыеуфь` for Steam, `@project` for windows, `>sound` for commands and `timer 15` for a 15-minute timer. Esc clears the query, then closes the panel.
+- Hold one pinned app over another until the outline appears, release, type a folder name and press Enter. Drop more apps onto the folder. Use right-click or Shift+F10 and **Ungroup** to restore the individual tiles.
+- Under **Settings → Bar → Behaviour**, enable **Show windows when dragging files**. Hold a file over an app icon, then over a preview if needed. Release on the document itself. Esc cancels the gesture. Disable the option to restore the previous drop behaviour.
 
 ## Arrange your desktop
 
@@ -81,7 +102,7 @@ Select a screenshot to view it at full size. The examples use sample data.
 
 | Action | How it works |
 | --- | --- |
-| **Control playback** | Click the cover for the mini player. Change tracks, adjust volume or mute. Hover over a supported player for media controls. [Yandex Music](#mods) can keep playing when you close its panel. |
+| **Control playback** | Click the cover for the mini player. Change tracks, adjust volume or mute. Hover over a supported player for media controls. [Spotify or Yandex Music](#mods) can keep playing when you close its panel. |
 | **Plan your day** | Click the clock or track title for **Today**. Combine your calendar, tasks, timers, notifications, stash and music. Pick a starting tab, subscribe to an ICS calendar or turn a timed task into an event. |
 | **See what just happened** | The centre capsule shows a live equalizer, countdown, next event, volume changes, camera and microphone activity, notifications and one-click login codes. |
 | **Reuse a clipping** | Press <kbd>Win</kbd> + <kbd>V</kbd> to search text, links, colours, files and pictures. Press <kbd>Enter</kbd> to paste, <kbd>Ctrl</kbd> + <kbd>P</kbd> to keep an item or <kbd>Ctrl</kbd> + <kbd>Tab</kbd> to filter by type. |
@@ -178,6 +199,7 @@ Open **Settings → Mods** to enable the included packages, change their options
 | --- | --- |
 | [**DeepL**](mods/deepl) | Open the translator from the bar and choose a language pair. Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send the text to DeepL, then copy the result. Review the helper permission on first use. |
 | [**Focus**](mods/focus) | Start a 25-minute session or choose a five-minute interval. Drag the timer by its title to reposition it. |
+| [**Spotify · Spotifast**](https://github.com/crmne/spotifast) | Click the green icon to expand the native player inside Layers. [Setup](docs/USER-GUIDE.md#spotify-in-the-music-pill) requires a Spotify Client ID. Playback requires Premium. |
 | [**Yandex Music**](mods/yandex-music) | Click the star, start My Wave and collapse the player. Music continues in the background. |
 
 <details>
@@ -189,9 +211,15 @@ The example below uses sample text. The included mod has Russian controls. Choos
 
 </details>
 
-### Add a mod
+### Mod Center in 1.7
 
-Copy the entire [Window Tools](examples/mods/window-tools) folder into the directory shown under **Settings → Mods → Open folder**. Refresh the list, enable the mod and review its request to control windows. Check the target window's title before choosing a command.
+Open search in Start or press **Alt+Space** if enabled. Type `>mods windows`, then open **Window tools**. You can also use **Settings → Mods → Gallery**. Inspect the six-button preview, select **Install**, then **Enable**. Read the prompt and choose **Allow and enable**. Select an application, click the new capsule to the right of your apps, check the window title and choose **Left half**.
+
+Use **Install from ZIP…** for a local package. Updates keep one backup. See [installation, approval and recovery](docs/MODS.en.md#mod-center-in-17).
+
+<a href="docs/images/1.7/windows-en.png"><img src="docs/images/1.7/windows-en.png" width="49%" alt="Preview of six window actions"></a> <a href="docs/images/1.7/grant-en.png"><img src="docs/images/1.7/grant-en.png" width="49%" alt="Permission prompt for Window tools"></a>
+
+In **Installed**, compare versions before replacing a package. Layers keeps one backup of the mod and its settings. You can roll back an update or restore a removed package. Review permissions again when privileged code changes.
 
 ### Build a mod
 
@@ -199,9 +227,18 @@ Start with `mod.toml` for placement and settings and `main.js` for events. Layer
 
 [Build a counter in two files](docs/MODS.en.md) · [HTML example](examples/mods/counter) · [Web example](examples/mods/web-example) · [API types](docs/smooth-mod.d.ts)
 
+<details>
+<summary>Earlier demo of core interactions in Layers 1.2</summary>
+
+<p align="center">
+  <img src="docs/images/layers-demo.gif" width="100%" alt="Layers 1.2 on Windows 11. Control music, start a timer from search, change the volume, find clipboard items and check CPU, GitHub and network widgets.">
+</p>
+
+</details>
+
 ## Build from source
 
-Use Windows 11 x64, Rust 1.90 or later, a Windows linker and resource compiler, PowerShell 7 and WebView2 Runtime. For a GNU build, place `WebView2Loader.dll` next to the executable.
+Use Windows 11 x64, Rust 1.90 or later, a Windows linker and resource compiler, PowerShell 7 and WebView2 Runtime. Install DXC from the Windows SDK to build the optional DXR shader. For a GNU build, place `WebView2Loader.dll` next to the executable.
 
 ```powershell
 cargo test --locked --workspace

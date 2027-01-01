@@ -45,11 +45,114 @@ pub enum Place {
     Body(usize),
 }
 
+fn adjacent(a: Rect, b: Rect) -> bool {
+    let (dx, dy) = ((a.cx() - b.cx()).abs(), (a.cy() - b.cy()).abs());
+    let row = dx < 1. && (a.w - b.w).abs() < 1. && dy < (a.h + b.h) * 0.8;
+    let column = dy < 1. && (a.h - b.h).abs() < 1. && dx < (a.w + b.w) * 0.8;
+    row || column
+}
+
+#[test]
+fn hover_moves_between_neighbours_but_never_skips_a_row() {
+    let r = rect(10., 4., 620., 42.);
+    assert!(adjacent(r, r.offset(0., 48.)));
+    assert!(!adjacent(r, r.offset(0., 96.)));
+    assert!(!adjacent(r, r.offset(640., 48.)));
+    assert!(adjacent(r, r.offset(640., 0.)));
+}
+
+/// Key by the track, not by the number or text of a setting. A row added
+/// above a switch must never send a thumb sliding through the list.
+#[derive(Default)]
+struct Knobs(HashMap<(u32, u32), (Layer, Color, f32)>);
+
+impl Knobs {
+    fn sync(&mut self, cx: &Cx, host: &ContainerVisual, out: &Out, scroll: Option<(f32, f32, f32)>) -> Result<()> {
+        if out.switches.is_empty() && self.0.is_empty() {
+            return Ok(());
+        }
+        let k = cx.scale;
+        let kids = host.Children()?;
+        let mut old = std::mem::take(&mut self.0);
+        for &(track, on) in &out.switches {
+            if scroll.is_some_and(|(y, view, _)| track.bottom() < y - TILE || track.y > y + view + TILE) {
+                continue;
+            }
+            let key = (track.x.to_bits(), track.y.to_bits());
+            let ink = if on { cx.st.pal.on_accent } else { cx.st.pal.dim };
+            let x = (crate::ui::switch_center(track, on) - 10.) * k;
+            let y = (track.cy() - 10.) * k;
+            let paint = |l: &Layer| l.paint(20., 20., k, |p| crate::ui::switch_thumb(p, 10., 10., ink));
+            let layer = if let Some((l, color, was)) = old.remove(&key) {
+                if color != ink || l.stale() {
+                    paint(&l)?;
+                }
+                if x != was {
+                    go(&l.visual, h!("Offset.X"), None, x, cx.motion.follow(), Duration::ZERO)?;
+                }
+                l
+            } else {
+                let l = cx.gfx.layer()?;
+                paint(&l)?;
+                l.visual.SetOffset(Vector3 { X: x, Y: y, Z: 0. })?;
+                if let Some((_, view, total)) = scroll.filter(|(_, view, total)| total > view) {
+                    soft_edges(cx.gfx, &l, &host.cast()?, y, view * k, total * k, 26. * k)?;
+                }
+                kids.InsertAtTop(&l.visual)?;
+                l
+            };
+            self.0.insert(key, (layer, ink, x));
+        }
+        for (l, _, _) in old.into_values() {
+            kids.Remove(&l.visual)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn switch_thumb_reuses_its_visual_and_releases_offscreen_rows() -> Result<()> {
+    use windows::Win32::System::WinRT::*;
+    let _queue = unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    let gfx = Gfx::new()?;
+    let mut st =
+        State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
+    let motion = st.apply_look();
+    let ctx = Ctx { apps: 0, monitor: 1, w: 1280., h: 800. };
+    let lens = Lens::new(&gfx)?;
+    for scale in [1., 1.25, 1.5, 2.] {
+        let cx = Cx { gfx: &gfx, st: &st, motion, ctx, scale, lens: &lens };
+        let host = gfx.compositor.CreateContainerVisual()?;
+        let mut knobs = Knobs::default();
+        let mut out = Out { switches: vec![(rect(90., 12., 42., 24.), false), (rect(90., 1520., 42., 24.), true)], ..Default::default() };
+        let scroll = |y| Some((y, 360., 2200.));
+        knobs.sync(&cx, &host, &out, scroll(0.))?;
+        let first = knobs.0.values().next().unwrap().0.visual.clone();
+        for on in [true, false, true] {
+            out.switches[0].1 = on;
+            knobs.sync(&cx, &host, &out, scroll(0.))?;
+            let (layer, _, x) = knobs.0.values().next().unwrap();
+            assert_eq!(layer.visual, first);
+            assert_eq!(*x, if on { 110. * scale } else { 92. * scale });
+            assert_eq!(host.Children()?.Count()?, 1);
+        }
+        knobs.sync(&cx, &host, &out, scroll(1500.))?;
+        assert_ne!(knobs.0.values().next().unwrap().0.visual, first);
+        knobs.sync(&cx, &host, &Out::default(), scroll(1500.))?;
+        assert_eq!(host.Children()?.Count()?, 0);
+    }
+    Ok(())
+}
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    knobs: Knobs,
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -79,7 +182,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), knobs: Knobs::default(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -109,6 +212,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    ui.compose_switches = !cx.motion.reduced;
                     views::body(&mut ui, w);
                     *out = ui.out;
                 })
@@ -122,6 +226,7 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        self.knobs.sync(cx, &self.scroller, &self.out, Some((self.scroll, self.area.h, self.total)))?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -325,6 +430,7 @@ pub struct Page {
     pub reflection: Option<Rc<crate::music::reflection::Reflection>>,
     above: ContainerVisual,
     chrome: Layer,
+    knobs: Knobs,
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
@@ -359,6 +465,7 @@ impl Page {
             reflection: None,
             above,
             chrome,
+            knobs: Knobs::default(),
             size: Rect::default(),
             body: None,
             hover: None,
@@ -414,7 +521,7 @@ impl Page {
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
-        if (matches!(w, What::Music | What::Widget(smooth_core::config::Island::Mod(_))) || views::welcome::is_sign_in(w)) && self.music_host.is_none() {
+        if (matches!(w, What::Widget(smooth_core::config::Island::Mod(_))) || !cx.st.mods.spotify() && (*w == What::Music || views::welcome::is_sign_in(w))) && self.music_host.is_none() {
             let host = cx.gfx.compositor.CreateContainerVisual()?;
             self.root.Children()?.InsertAtTop(&host)?;
             self.music_host = Some(host);
@@ -423,11 +530,11 @@ impl Page {
         if resized {
             self.finish_reveal(glass)?;
         }
-        let light = *w == What::Music && !cx.motion.reduced && cx.st.look.transparency && cx.st.material() != smooth_core::config::Glass::Solid;
+        let light = *w == What::Music && !cx.st.mods.spotify() && !cx.motion.reduced && cx.st.look.transparency && cx.st.material() != smooth_core::config::Glass::Solid;
         if !light {
             self.reflection = None;
         } else if resized || self.reflection.is_none() {
-            self.reflection = crate::music::reflection::Reflection::new(cx.gfx, &self.root, &self.above, at, k, cx.st.pal.dark).ok();
+            self.reflection = crate::music::reflection::Reflection::new(cx.gfx, &self.root, &self.above, at, k, cx.st.pal.dark, cx.motion).ok();
             if let (Some(light), Some(frame)) = (&self.reflection, cx.st.music_preview.upgrade()) {
                 let _ = light.prime(&frame.palette);
             }
@@ -451,10 +558,12 @@ impl Page {
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             ui.pinned = self.pin.is_some();
+            ui.compose_switches = !cx.motion.reduced;
             views::draw(&mut ui, w);
             out = ui.out;
         })?;
         self.out = out;
+        self.knobs.sync(cx, &self.root, &self.out, None)?;
         if let Some((_, button)) = &self.pin {
             if let Some(spot) = self.out.spots.iter().find(|s| matches!(s.act, crate::state::Act::Close)) {
                 let (x, y) = spot.r.center_point();
@@ -470,7 +579,10 @@ impl Page {
                     let mut b = Body::new(cx, &self.root, area, total)?;
                     if swap {
                         b.scroll = 0.0;
-                        fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                        fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), cx.motion.content_out().mul_f32(0.25))?;
+                        if !cx.motion.reduced && cx.motion.style == smooth_motion::Style::Springy {
+                            go(&b.scroller, h!("Offset.Y"), Some(5. * k), 0., cx.motion.follow(), Duration::ZERO)?;
+                        }
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
@@ -659,7 +771,7 @@ impl Page {
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        scale(&l.visual, Some(0.68), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }
                 }
             }
@@ -670,7 +782,7 @@ impl Page {
         for (_, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
+                    zoom(&l.visual, None, 0.72, out)?;
                     holder.cast()?
                 }
                 (_, Some(d)) => d.visual.cast()?,
@@ -705,7 +817,7 @@ impl Page {
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
-            Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
+            Poke::Down => scale(&v, None, 0.90, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             // A smaller hop takes less time.
@@ -722,7 +834,7 @@ impl Page {
             let after = after + cx.motion.wave(far * 2.2);
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
             go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
+            scale(&p.visual, on.map(|_| 0.66), 1.0, on, after)?;
         }
         Ok(())
     }
@@ -749,13 +861,13 @@ impl Page {
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
         };
         if let Some(f) = frame {
-            let (by, on) = if at.is_some() { (2.0 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
+            let (by, on) = if at.is_some() { (1.5 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
             f.squeeze(by, on)?;
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
         let c = cx.st.pal.glow;
-        let light = c.alpha((c.a * 3.2).min(0.5));
+        let light = c.mix(cx.st.pal.accent, 0.18).alpha((c.a * 2.7).min(0.36));
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match (p, &self.body) {
             (Place::Body(_), Some(b)) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
@@ -849,11 +961,7 @@ impl Page {
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        let near = |f: &Frame, r: Rect| spring.filter(|_| f.at().is_some_and(|a| adjacent(a, r)));
         if let Some((Place::Chrome(_), r, q)) = glow {
             if self.hover.is_none() {
                 let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
@@ -929,6 +1037,9 @@ impl Page {
         }
     }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
+    pub fn scroll_position(&self) -> f32 {
+        self.body.as_ref().map_or(0., |b| b.scroll)
+    }
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
         match self.body.as_mut().filter(|b| b.limit() > 0.0) {
@@ -1115,7 +1226,7 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, false)?;
-            let into = if welcome { views::welcome::SPLASH_FADE } else { cx.motion.content_in() };
+            let into = if welcome { cx.motion.intro().duration.mul_f32(0.74) } else { cx.motion.content_in() };
             let crossfade = welcome || self.page.handoff.is_some() && !into.is_zero();
             let out = if crossfade { into } else { cx.motion.content_out() };
             if crossfade {
@@ -1129,10 +1240,10 @@ impl Surface {
             } else if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
+                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.30))?;
                     if !self.glass.refractive() {
                         v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                        zoom(v, Some(0.95), 1.0, into * 3)?;
+                        zoom(v, Some(0.976), 1.0, cx.motion.unfold().duration)?;
                     }
                 }
             }

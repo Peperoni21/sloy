@@ -15,6 +15,7 @@ pub(super) struct Source {
     pub generation: u64,
     pub profile: PathBuf,
     slot: u16,
+    digest: String,
     html: Option<String>,
     url: Option<String>,
     domains: Vec<String>,
@@ -32,6 +33,7 @@ impl Source {
             // The digest includes the package ID. Leave room for Edge's own subdirectories.
             profile: util::data_dir().join("ModWeb").join(&package.digest[..32]),
             slot: m.slot,
+            digest: package.digest.clone(),
             html: package.html.clone(),
             url: spec.url.clone(),
             domains: spec.domains.clone(),
@@ -291,6 +293,9 @@ impl App {
     pub fn mod_web_event(&mut self, generation: u64, action: Option<String>) {
         let mut sources = std::iter::once(&self.web_panel).chain(self.pinned_web.values()).filter_map(|web| web.0.as_ref()?.extension.get());
         let Some(src) = sources.find(|src| src.generation == generation) else { return };
+        if !self.st.mods.get(src.slot).is_some_and(|m| m.active && m.package.digest == src.digest) {
+            return;
+        }
         let what = What::Widget(Island::Mod(src.slot));
         if !self.shown.showing(&what) {
             return;
@@ -355,7 +360,7 @@ impl App {
             return;
         }
         let web = if pinned { self.pinned_web.get(&n) } else { Some(&self.web_panel) };
-        let player = web.and_then(|web| web.0.as_ref()).filter(|p| p.extension.get().is_some_and(|src| src.slot == n));
+        let player = web.and_then(|web| web.0.as_ref()).filter(|p| p.extension.get().is_some_and(|src| src.slot == n && self.st.mods.get(n).is_some_and(|m| m.package.digest == src.digest)));
         let Some(p) = player else {
             if !pinned {
                 self.drop_mod_web();

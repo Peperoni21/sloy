@@ -7,6 +7,7 @@ use smooth_core::config::QuickItem;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
+use smooth_core::start::{Edit, StartTile};
 use smooth_core::stash::StashKind;
 use std::rc::Rc;
 
@@ -187,12 +188,67 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::StartFolder(id) => {
+            let t = StartTile::Folder(id.clone());
+            vec![
+                i(g::FOLDER, tr("Open"), Act::StartTile(t.clone())),
+                i(g::EDIT, tr("Rename"), Act::Organize(Edit::Rename(id.clone(), String::new()))),
+                i(g::LEFT, tr("Earlier"), Act::Organize(Edit::Step(t.clone(), -1))),
+                i(g::RIGHT, tr("Later"), Act::Organize(Edit::Step(t, 1))),
+                i(g::APPS, tr("Ungroup"), Act::Organize(Edit::Ungroup(id.clone()))),
+            ]
+        }
+        Menu::StartTargets(src, group, offset) => {
+            let pins = super::start::pinned(st);
+            let mut list = vec![];
+            if *group {
+                for tile in smooth_core::start::tiles(&pins, &st.cfg.bar.start_folders) {
+                    if let StartTile::App(id) = tile {
+                        if &id != src {
+                            list.push(i(g::ADD, &st.app_name(&id), Act::Organize(Edit::Create(src.clone(), id, String::new()))));
+                        }
+                    }
+                }
+            } else {
+                for f in &st.cfg.bar.start_folders {
+                    if !f.members.contains(src) {
+                        list.push(i(g::FOLDER, &f.name, Act::Organize(Edit::Add(src.clone(), f.id.clone()))));
+                    }
+                }
+            }
+            let mut page = vec![];
+            let link = |n| Act::Open(What::Menu(Menu::StartTargets(src.clone(), *group, n)));
+            if *offset > 0 {
+                page.push(i(g::LEFT, tr("Back"), link(offset.saturating_sub(6))));
+            }
+            let more = list.len() > offset + 6;
+            page.extend(list.into_iter().skip(*offset).take(6));
+            if more {
+                page.push(i(g::RIGHT, tr("Next"), link(offset + 6)));
+            }
+            page
+        }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            let flat = super::start::pinned(st);
+            if flat.contains(id) {
+                let groups = &st.cfg.bar.start_folders;
+                let t = StartTile::App(id.clone());
+                if groups.iter().any(|f| f.members.contains(id)) {
+                    v.push(i(g::UP, tr("Move out of folder"), Act::Organize(Edit::Out(id.clone()))));
+                } else if smooth_core::start::tiles(&flat, groups).iter().any(|t| matches!(t,StartTile::App(other) if other!=id)) {
+                    v.push(i(g::FOLDER, tr("Create folder with…"), Act::Open(What::Menu(Menu::StartTargets(id.clone(), true, 0)))));
+                }
+                if groups.iter().any(|f| !f.members.contains(id)) {
+                    v.push(i(g::FOLDER, tr("Move to…"), Act::Open(What::Menu(Menu::StartTargets(id.clone(), false, 0)))));
+                }
+                v.push(i(g::LEFT, tr("Earlier"), Act::Organize(Edit::Step(t.clone(), -1))));
+                v.push(i(g::RIGHT, tr("Later"), Act::Organize(Edit::Step(t, 1))));
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));

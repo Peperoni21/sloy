@@ -13,7 +13,19 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 // Keep the executable last. Files belonging to other mods, including user
 // files inside a bundled mod, are outside the transaction.
 const LOADER: &str = "WebView2Loader.dll";
-const FILES: &[&str] = &["mods/focus/mod.toml", "mods/focus/main.js", "mods/yandex-music/mod.toml", "mods/yandex-music/main.js", "mods/yandex-music/wave.js", LOADER, "layers.exe"];
+const FILES: &[&str] = &[
+    "mods/focus/mod.toml",
+    "mods/focus/main.js",
+    "mods/yandex-music/mod.toml",
+    "mods/yandex-music/main.js",
+    "mods/yandex-music/wave.js",
+    "mods/layers-spotify/mod.toml",
+    "mods/layers-spotify/main.js",
+    "mods/layers-spotify/spotifast.exe",
+    "mods/layers-spotify/LICENSE",
+    LOADER,
+    "layers.exe",
+];
 
 pub fn work(exe: &Path) -> PathBuf {
     exe.with_file_name("sloy.update")
@@ -34,7 +46,7 @@ pub fn clean(work: &Path) {
                 let _ = fs::remove_file(path);
             }
         }
-        for sub in ["mods/focus", "mods/yandex-music", "mods", ""] {
+        for sub in ["mods/focus", "mods/yandex-music", "mods/layers-spotify", "mods", ""] {
             let dir = root.join(sub);
             if dir.ancestors().take_while(|p| *p != work).all(|p| package::regular(p, true).is_ok()) {
                 let _ = fs::remove_dir(dir);

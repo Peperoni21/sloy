@@ -8,11 +8,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const MUSIC: &str = "yandex-music";
+pub const SPOTIFY: &str = "layers-spotify";
+pub fn is_player(id: &str) -> bool {
+    matches!(id, MUSIC | SPOTIFY)
+}
 pub const MUSIC_SPEC: &str = include_str!("../../../../mods/yandex-music/mod.toml");
 const MUSIC_JS: &str = include_str!("../../../../mods/yandex-music/main.js");
 const WAVE: &str = include_str!("../../../../mods/yandex-music/wave.js");
 
 pub fn directory() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("SMOOTH_TEST_MODS") {
+        return dir.into();
+    }
     std::env::current_exe().expect("Layers executable").with_file_name("mods")
 }
 pub fn user_directory() -> PathBuf {
@@ -32,7 +40,7 @@ pub(crate) fn regular(p: &Path, dir: bool) -> Result<(), String> {
     }
     Ok(())
 }
-fn bytes(p: &Path, max: u64) -> Result<(Vec<u8>, File), String> {
+pub(super) fn bytes(p: &Path, max: u64) -> Result<(Vec<u8>, File), String> {
     regular(p, false)?;
     // Deny writes and replacement while reading and starting the declared image.
     let mut f = OpenOptions::new().read(true).share_mode(1).open(p).map_err(|e| e.to_string())?;
@@ -51,6 +59,11 @@ fn text(p: &Path, max: u64) -> Result<String, String> {
     Ok(s.replace("\r\n", "\n"))
 }
 
+pub(super) fn fingerprint(description: &str, script: &str, html: &str, helper: &[u8]) -> String {
+    let mut data = format!("{}\0{}\0{}\0", description.replace("\r\n", "\n"), script.replace("\r\n", "\n"), html.replace("\r\n", "\n")).into_bytes();
+    data.extend_from_slice(helper);
+    util::sha256(&data)
+}
 impl Package {
     pub fn load(root: &Path) -> Result<Self, String> {
         regular(root, true)?;
@@ -63,16 +76,22 @@ impl Package {
         if spec.id == MUSIC && (description != MUSIC_SPEC.replace("\r\n", "\n") || script != MUSIC_JS.replace("\r\n", "\n") || text(&root.join("wave.js"), 128 * 1024)? != WAVE.replace("\r\n", "\n")) {
             return Err("Изменён пакет Яндекс Музыки. Восстановите файлы из сборки.".into());
         }
-        let mut data = format!("{description}\0{script}\0{}\0", html.as_deref().unwrap_or("")).into_bytes();
+        if spec.id == SPOTIFY
+            && (description != include_str!("../../../../mods/layers-spotify/mod.toml").replace("\r\n", "\n")
+                || script != include_str!("../../../../mods/layers-spotify/main.js").replace("\r\n", "\n"))
+        {
+            return Err("Изменён пакет Spotifast. Восстановите файлы из сборки.".into());
+        }
+        let mut helper = Vec::new();
         if let Some(exe) = &spec.helper {
             let bin = root.join("bin");
             regular(&bin, true)?;
             if bin.read_dir().map_err(|e| e.to_string())?.count() != 1 {
                 return Err("В bin разрешён один автономный EXE".into());
             }
-            data.extend(bytes(&bin.join(exe), 64 * 1024 * 1024)?.0);
+            helper = bytes(&bin.join(exe), 64 * 1024 * 1024)?.0;
         }
-        let digest = util::sha256(&data);
+        let digest = fingerprint(&description, &script, html.as_deref().unwrap_or(""), &helper);
         if digest.is_empty() {
             return Err("SHA-256".into());
         }
@@ -91,7 +110,7 @@ impl Package {
     }
 }
 
-fn folder(path: &Path) -> Result<(), String> {
+pub(super) fn folder(path: &Path) -> Result<(), String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         std::fs::create_dir(path).map_err(|e| e.to_string())?;
     }
@@ -109,7 +128,7 @@ pub fn install(from: &Path, to: &Path) -> Result<(), String> {
     for m in packages {
         let id = m.spec.id.as_str();
         let target = to.join(id);
-        if target.exists() && id != MUSIC {
+        if target.exists() && !is_player(id) {
             continue;
         }
         copy_runtime(&m, &target)?;
@@ -126,6 +145,9 @@ fn copy_runtime(m: &Package, target: &Path) -> Result<(), String> {
     }
     if id == MUSIC {
         files.push("wave.js".into())
+    }
+    if id == SPOTIFY && m.root.join("spotifast.exe").exists() {
+        files.extend([PathBuf::from("spotifast.exe"), PathBuf::from("LICENSE")]);
     }
     if let Some(exe) = &m.spec.helper {
         folder(&target.join("bin"))?;
@@ -179,6 +201,9 @@ fn import(m: &Package, to: &Path) -> Result<Package, String> {
 /// The application and the profile have independent lifetimes. The shell's
 /// signed-in music integration always comes from beside its matching EXE.
 pub fn catalog(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &Path) -> (Vec<Package>, Vec<String>) {
+    catalog_except(cfg, bundled, profile, None)
+}
+pub(super) fn catalog_except(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &Path, blocked: Option<&String>) -> (Vec<Package>, Vec<String>) {
     let user = profile.join("mods");
     let (builtins, mut errors) = discover(bundled);
     let (local, issues) = discover(&user);
@@ -186,7 +211,10 @@ pub fn catalog(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &
     let mut by_id = std::collections::BTreeMap::new();
     for m in local {
         let id = m.spec.id.clone();
-        if id.as_str() == MUSIC {
+        if blocked == Some(&id) {
+            continue;
+        }
+        if is_player(&id) {
             errors.push(format!("{id} · встроенный мод загружается из папки Layers"));
             continue;
         }
@@ -195,8 +223,11 @@ pub fn catalog(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &
     }
     for mut m in builtins {
         let id = m.spec.id.clone();
+        if blocked == Some(&id) {
+            continue;
+        }
         match id.as_str() {
-            MUSIC => {}
+            MUSIC | SPOTIFY => {}
             _ if by_id.contains_key(&id) || cfg.mods.get(&id).is_some_and(|p| p.in_profile) || user.join(&id).symlink_metadata().is_ok() => continue,
             "focus"
                 if m.script == include_str!("../../../../mods/focus/main.js").replace("\r\n", "\n")
@@ -213,9 +244,9 @@ pub fn catalog(cfg: &mut smooth_core::config::Config, bundled: &Path, profile: &
     }
     if by_id.len() > 96 {
         errors.push("Максимум 96 модов".into());
-        let mut budget = 96 - usize::from(by_id.contains_key(MUSIC));
+        let mut budget = 96 - by_id.keys().filter(|id| is_player(id)).count();
         by_id.retain(|id, _| {
-            id.as_str() == MUSIC
+            is_player(id)
                 || if budget > 0 {
                     budget -= 1;
                     true

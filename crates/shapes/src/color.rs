@@ -121,6 +121,9 @@ pub fn readable(mut out: Color) -> Color {
 /// Optical controls shared by the desktop, the settings preview and offscreen rendering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Optics {
+    pub ultra: bool,
+    pub rtx: bool,
+    pub adaptive: bool,
     pub smooth: bool,
     pub blur: f32,
     pub fringe: f32,
@@ -129,7 +132,7 @@ pub struct Optics {
 
 impl Default for Optics {
     fn default() -> Self {
-        Self { smooth: false, blur: 1., fringe: 1., stretch: 0. }
+        Self { rtx: false, ultra: false, adaptive: false, smooth: false, blur: 1., fringe: 1., stretch: 0. }
     }
 }
 

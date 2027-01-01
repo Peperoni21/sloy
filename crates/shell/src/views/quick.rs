@@ -32,10 +32,10 @@ fn main_tray(st: &State, ctx: Ctx) -> Vec<usize> {
     }
 }
 
-fn battery(st: &State) -> Option<(&str, u8, usize)> {
-    let devices = st.net.devices.iter().filter(|d| d.connected).filter_map(|d| Some((d.name.as_str(), d.battery?)));
-    let (name, level) = devices.clone().min_by_key(|d| d.1)?;
-    Some((name, level, devices.count() - 1))
+fn battery(st: &State) -> Option<(&smooth_platform::net::Bluetooth, u8, usize)> {
+    let devices = st.net.devices.iter().filter(|d| d.connected).filter_map(|d| Some((d, d.battery?)));
+    let (device, level) = devices.clone().min_by_key(|d| d.1)?;
+    Some((device, level, devices.count() - 1))
 }
 
 pub(super) fn content(st: &State, ctx: Ctx) -> Content {
@@ -95,7 +95,7 @@ fn brightness_never_controls_a_different_screen() {
 }
 
 fn sound_height(st: &State) -> f32 {
-    LEVEL + 32. + st.sound.devices.len().max(1) as f32 * 44. + 44. + session_height(st)
+    LEVEL + 98. + 32. + st.sound.devices.len().max(1) as f32 * 44. + 44. + session_height(st)
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
@@ -145,7 +145,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     }
 }
 
-fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
+fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) -> Rect {
     let mut h = a.cut_top(36.0);
     a.cut_top(12.0);
     let parent = if ui.st.from_connections { Quick::Connections } else { Quick::Main };
@@ -155,18 +155,24 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
         ui.toggle(h.cut_right(46.0), 0.0, 12.0, on, title, act);
     }
     ui.text(title, h, 15.0, 600, ui.c.text);
+    h
 }
 
 /// A wide tile: the left part switches, the arrow leads further.
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
-    ui.tile(r, 18.0, if on { c.active_tile(ui.liquid()) } else { c.card });
+    tile_surface(ui, r, 18., on);
     let mut hit = r;
     if more.is_some() {
         hit.cut_right(if r.w < 180. { 36. } else { 40. });
     }
-    let s = ui.spot(hit, &format!("{title}: {sub}"), 17.0, act);
+    let charge = (glyph == g::BLUETOOTH && ui.st.bar_on(ui.ctx.monitor).quick.layout != QuickStyle::Glass && on).then(|| battery(ui.st)).flatten();
+    let mut toggle = hit;
+    if charge.is_some() {
+        toggle.h *= 0.5;
+    }
+    let s = ui.spot(toggle, &format!("{title}: {sub}"), 17.0, act);
     s.tip = Some(format!("{title} · {sub}"));
     if matches!(s.act, Act::Wifi(_) | Act::Bluetooth(_)) {
         s.role = Role::Toggle(on);
@@ -193,17 +199,42 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
         arrow.tip = Some(label.into());
     }
     ui.text(title, rect(a.x, a.cy() - 21.0, a.w, 21.0), 14.0, 620, c.text);
-    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 19.0), 12.5, 400, c.dim);
+    let caption = rect(a.x, a.cy() + 1.0, a.w, 19.0);
+    if let Some((device, level, others)) = charge {
+        let name = &device.name;
+        let extra = if others == 0 { String::new() } else { format!(" +{others}") };
+        let text = format!("{level}%{extra} · {name}");
+        let full = format!("{} · {text}", tr("Device battery"));
+        ui.text(&text, caption, 12., 550, if level <= ui.st.cfg.alerts.bluetooth_threshold { c.warn } else { c.dim });
+        let key = Some(DeviceRow::of(device));
+        ui.spot(rect(hit.x, hit.cy(), hit.w, hit.h / 2.), &full, 10., Act::Charge(key)).tip = Some(full.clone());
+    } else {
+        ui.text(sub, caption, 12.5, 400, c.dim);
+    }
+}
+
+fn tile_surface(ui: &Ui, r: Rect, radius: f32, on: bool) {
+    let c = ui.c;
+    let base = if on { c.active_tile(ui.liquid()) } else { c.card };
+    let light = base.alpha((base.a * 1.24).min(1.));
+    ui.p.fill_gradient(r, radius, &[(0., light), (1., base.alpha(base.a * 0.82))], false);
+    ui.p.stroke(r, radius, 1., if on { c.accent.alpha(0.58) } else { c.line });
 }
 
 fn small(ui: &mut Ui, r: Rect, tile: QuickTile, on: Option<bool>, act: Act) {
-    let (glyph, label) = tile_info(tile);
+    let mic = mic_info(ui.st);
+    let (mut glyph, mut label) = tile_info(tile);
+    if tile == QuickTile::Microphone {
+        label = mic.1;
+        glyph = match on {
+            Some(true) => g::MIC,
+            Some(false) => '\u{F781}',
+            None => g::INFO,
+        };
+    }
     let c = ui.c;
     let lit = on == Some(true);
-    ui.tile(r, 17.0, if lit { c.accent.alpha(0.23) } else { c.card });
-    if lit {
-        ui.p.stroke(r, 17.0, 1.0, c.accent.alpha(0.67));
-    }
+    tile_surface(ui, r, 17., lit);
     if r.h < 56. {
         ui.p.icon(glyph, r, 19., c.text);
         if lit {
@@ -237,6 +268,14 @@ fn small(ui: &mut Ui, r: Rect, tile: QuickTile, on: Option<bool>, act: Act) {
     );
     if let Some(v) = on {
         s.role = Role::Toggle(v);
+    }
+    if tile == QuickTile::Microphone {
+        let (name, status, action) = mic;
+        if on.is_none() {
+            s.role = Role::Text;
+        }
+        s.label = [tr("Communications microphone"), status, name, action].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" · ");
+        s.tip = Some(format!("{} · {}", s.label, tr("Apps using another input are unaffected")));
     }
 }
 
@@ -287,7 +326,7 @@ fn paint(ui: &mut Ui, plan: &Plan, origin: Rect, from: f32, to: f32) {
                 let mut row = r.inset(5., 3.);
                 ui.tile(r, 14., ui.c.card);
                 let icon = row.cut_left(40.).center(36., 36.);
-                if m.id() == crate::mods::package::MUSIC {
+                if crate::mods::package::is_player(m.id()) {
                     super::bar::music_button(ui, icon);
                 } else {
                     super::bar::mod_button(ui, m, icon);
@@ -303,17 +342,18 @@ fn paint(ui: &mut Ui, plan: &Plan, origin: Rect, from: f32, to: f32) {
             Cell::Mixer => sessions(ui, r),
             Cell::Player => player(ui, r),
             Cell::Charge => {
-                if let Some((name, level, others)) = battery(st) {
+                if let Some((device, level, others)) = battery(st) {
+                    let name = &device.name;
                     let extra = if others == 0 { String::new() } else { format!("   +{others}") };
                     let title = format!("{} · {name}", tr("Device battery"));
                     ui.tile(r, 15., ui.c.card);
                     let mut a = r.inset(12., 0.);
                     ui.p.icon(g::BLUETOOTH, a.cut_left(26.), 16., ui.c.text);
                     let value = format!("{level}%{extra}");
-                    ui.right(&value, a.cut_right(94.), 13., 640, if level < 15 { ui.c.warn } else { ui.c.text });
+                    ui.right(&value, a.cut_right(94.), 13., 640, if level <= st.cfg.alerts.bluetooth_threshold { ui.c.warn } else { ui.c.text });
                     ui.text(&title, a, 13., 540, ui.c.text);
                     let label = format!("{title} · {value}");
-                    ui.spot(r, &label, 15., Act::Open(What::Quick(Quick::Bluetooth))).tip = Some(label.clone());
+                    ui.spot(r, &label, 15., Act::Charge(Some(DeviceRow::of(device)))).tip = Some(label.clone());
                     attach_menu(ui, ui.out.spots.len() - 1, QuickItem::Bluetooth);
                 }
             }
@@ -322,7 +362,6 @@ fn paint(ui: &mut Ui, plan: &Plan, origin: Rect, from: f32, to: f32) {
 }
 
 fn player(ui: &mut Ui, r: Rect) {
-    use smooth_platform::media::Cmd;
     let Some(t) = &ui.st.track else { return };
     ui.tile(r, 18., ui.c.card);
     let mut a = r.inset(10., 10.);
@@ -338,7 +377,7 @@ fn player(ui: &mut Ui, r: Rect) {
     ui.text(&t.artist, a, 12., 440, ui.c.dim);
     let label = format!("{} · {} · {}", tr("Mini player"), t.title, t.artist);
     ui.spot(rect(r.x, r.y, r.w, keys.y - r.y), &label, 16., Act::Open(What::Player)).tip = Some(label.clone());
-    super::home::transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    super::home::track_keys(ui, keys, t);
 }
 
 fn vertical(ui: &mut Ui, r: Rect, item: QuickItem) {
@@ -561,6 +600,7 @@ pub(super) fn tile_info(tile: QuickTile) -> (char, &'static str) {
         QuickTile::Picker => (g::PICKER, tr("Colour picker")),
         QuickTile::Night => (g::NIGHT, tr("Night light")),
         QuickTile::Cast => (g::CAST, tr("Cast")),
+        QuickTile::Microphone => (g::MIC, tr("Microphone")),
         QuickTile::Access => (g::ACCESS, tr("Accessibility")),
     }
 }
@@ -579,6 +619,10 @@ fn shortcut(ui: &mut Ui, r: Rect, tile: QuickTile) {
         QuickTile::Picker => (None, Act::ColorPicker),
         QuickTile::Night => (None, Act::Url("ms-settings:nightlight".into())),
         QuickTile::Cast => (None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+        QuickTile::Microphone => {
+            let req = st.mic.request();
+            (req.as_ref().map(|r| r.muted), req.map_or(Act::None, Act::Mic))
+        }
         QuickTile::Access => (None, Act::Url("ms-settings:easeofaccess".into())),
     };
     small(ui, r, tile, on, act);
@@ -667,12 +711,18 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
 fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let on = st.net.bluetooth.unwrap_or(false);
-    head(ui, &mut a, "Bluetooth", st.net.bluetooth.map(|on| (on, Act::Bluetooth(!on))));
+    let title = head(ui, &mut a, "Bluetooth", st.net.bluetooth.map(|on| (on, Act::Bluetooth(!on))));
+    let status = match st.net.bluetooth {
+        Some(true) => "Bluetooth",
+        Some(false) => tr("Bluetooth is off"),
+        None => tr("Bluetooth unavailable"),
+    };
+    ui.spot(title, status, 9., Act::DeviceInfo(None)).role = Role::Text;
     let foot = a.cut_bottom(36.0);
     ui.button(foot, Some(g::ADD), tr("Devices"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
     a.cut_bottom(10.0);
     if !on {
-        ui.empty(a, g::BLUETOOTH, tr("Bluetooth is off"), "");
+        ui.empty(a, g::BLUETOOTH, if st.net.bluetooth.is_none() { tr("Bluetooth unavailable") } else { tr("Bluetooth is off") }, "");
     } else if st.net.devices.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");
     } else {
@@ -800,9 +850,19 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let (status, color) = match change {
                     Some(BluetoothChange::Pending(action)) if d.address == Some(action.address) => (if action.connect { tr("Connecting…") } else { tr("Disconnecting…") }.into(), c.dim),
                     Some(BluetoothChange::Failed(action)) if d.address == Some(action.address) => (if action.connect { tr("Could not connect") } else { tr("Could not disconnect") }.into(), c.warn),
-                    _ if d.connected => (d.battery.map_or_else(|| tr("Connected").into(), |b| format!("{} · {b}%", tr("Connected"))), c.accent),
+                    _ if d.connected => match d.battery {
+                        Some(b) if b <= st.cfg.alerts.bluetooth_threshold => (format!("{} · {b} %", tr("Low battery")), c.warn),
+                        Some(b) => (format!("{} · {b} %", tr("Connected")), c.accent),
+                        None => (tr("Battery unknown").into(), c.dim),
+                    },
                     _ => (tr("Paired").into(), c.dim),
                 };
+                let label = format!("{} · {status}", d.name);
+                if !matches!(change, Some(BluetoothChange::Pending(_))) {
+                    let info = ui.spot(r, &label, 9., Act::DeviceInfo(Some(DeviceRow::of(d))));
+                    info.role = Role::Text;
+                    info.tip = Some(label);
+                }
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
                 ui.text(&status, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 500, color);
             }
@@ -810,6 +870,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Connections => connections(ui, a),
         Quick::Sound => {
             master_volume(ui, a.cut_top(LEVEL));
+            mic_card(ui, a.cut_top(98.).inset(0., 3.));
             ui.text(tr("Play through"), a.cut_top(32.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             if st.sound.devices.is_empty() {
                 ui.text(tr("No output"), a.cut_top(44.).inset(4., 0.), 13., 400, c.dim);
@@ -864,6 +925,48 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+pub(super) fn mic_info(st: &State) -> (&str, &'static str, &'static str) {
+    use smooth_core::microphone::MicState::*;
+    let (name, muted) = match &st.mic.state {
+        Missing => return ("", tr("No input"), ""),
+        Unavailable => return ("", tr("Not available"), ""),
+        Ready { name, muted, .. } => (name.as_str(), *muted),
+    };
+    if st.mic.pending.is_some() {
+        (name, tr("Checking…"), "")
+    } else if muted {
+        (name, tr("Mic off"), tr("Unmute microphone"))
+    } else {
+        (name, tr("Mic on"), tr("Mute microphone"))
+    }
+}
+
+fn mic_card(ui: &mut Ui, r: Rect) {
+    let st = ui.st;
+    let (name, status, action) = mic_info(st);
+    ui.card(r);
+    let mut a = r.inset(12., 5.);
+    let mut header = a.cut_top(23.);
+    ui.p.icon(g::MIC, header.cut_left(24.), 15., ui.c.text);
+    ui.text(tr("Communications microphone"), header, 13., 600, ui.c.text);
+    let mut row = a.cut_bottom(35.);
+    let label = format!("{} · {status} · {name}", tr("Communications microphone"));
+    ui.text(name, a, 12., 400, ui.c.dim);
+    let hint = format!("{label} · {}", tr("Apps using another input are unaffected"));
+    if let Some(req) = st.mic.request() {
+        let w = (ui.p.measure(action, 12.5, 550) + 30.).min(row.w * 0.68);
+        let b = row.cut_right(w);
+        let muted = !req.muted;
+        let spot = ui.button(b, None, action, Kind::Normal, Act::Mic(req));
+        spot.role = Role::Toggle(!muted);
+        spot.label = format!("{action} · {label}");
+        spot.tip = Some(hint.clone());
+    }
+    ui.text(status, row, 12., 550, ui.c.text);
+    let spot = ui.spot(r.inset(0., 1.).cut_top(50.), &label, 12., Act::Url("ms-settings:privacy-microphone".into()));
+    spot.tip = Some(hint);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,7 +994,7 @@ mod tests {
         use smooth_core::config::QuickStyle;
         for &style in QuickStyle::ALL {
             for width in [368., 424., 560.] {
-                for count in [0, 1, 4, 8] {
+                for count in [0, 1, 4, 8, 9] {
                     let q = QuickLayout { layout: style, width, hidden: QuickTile::ALL[count..].to_vec(), ..Default::default() };
                     for available in [false, true] {
                         for more in [false, true] {

@@ -564,14 +564,19 @@ impl Glass {
         let now = Instant::now();
         self.inertia.set(GlassInertia::begin(self.inertia.get(), now, timing.duration, 0.));
         if !self.settled(now) {
-            if self.refractive() {
-                for (i, v) in self.values.borrow_mut().iter_mut().enumerate() {
-                    if i != 3 {
-                        v.set(v.value(now));
-                    }
+            // Keep the vertical tangent for the slide, even before a lens
+            // has attached. Freeze only the four remaining coordinates.
+            let lens = self.refractive();
+            for (i, v) in self.values.borrow_mut().iter_mut().enumerate() {
+                if i == 3 || v.settled(now) {
+                    continue;
                 }
-            } else {
-                self.move_to(self.shape(now), None)?;
+                let at = v.value(now);
+                if lens {
+                    v.set(at);
+                } else {
+                    drive(&self.gfx.compositor, &self.props, NAMES[i], v, at, None, now)?;
+                }
             }
         }
         self.tween(3, to, timing, now)
@@ -603,44 +608,47 @@ impl Glass {
         if values[i].target() == to && values[i].settled(now) {
             return Ok(());
         }
-        let stretch = self.optics.get().stretch;
-        if self.refractive() || stretch > 0. && !timing.duration.is_zero() {
-            let peak = values.iter().map(|v| v.at(now).1.abs()).fold(0., f32::max);
-            if stretch > 0. && !timing.duration.is_zero() {
-                // A shrinking capsule must stay on the bar. Keep the overshoot
-                // small enough that the clip cannot cross its anchor or vanish.
-                let limit = if i < 2 { 10. } else { (to * 0.08).clamp(0., 12.) };
-                values[i].liquid_to(now, to, timing, peak, stretch, limit);
-                // A freshly opened floating panel may start before its first
-                // lens frame. Animate its fallback clip along the same curve.
-                if !self.refractive() {
-                    let a = c.CreateScalarKeyFrameAnimation()?;
-                    for j in 0..=24 {
-                        let t = j as f32 / 24.;
-                        a.InsertKeyFrame(t, values[i].value(now + timing.duration.mul_f32(t)))?;
-                    }
-                    a.SetDuration(span(timing.duration))?;
-                    self.props.StartAnimation(NAMES[i], &a)?;
-                }
-            } else {
-                values[i].flow_to(now, to, timing, peak);
-            }
-            if timing.duration.is_zero() {
-                self.display(std::array::from_fn(|i| values[i].value(now)))?;
-            }
-            return Ok(());
-        }
+        let lens = self.refractive();
         if timing.duration.is_zero() {
+            if lens {
+                values[i].set(to);
+                return self.display(std::array::from_fn(|i| values[i].value(now)));
+            }
             return drive(c, &self.props, NAMES[i], &mut values[i], to, None, now);
         }
+        let stretch = self.optics.get().stretch;
+        // Every axis inherits its outgoing velocity at this instant. Thus
+        // earlier axes in this loop still contribute to the same peak.
+        let peak = values.iter().map(|v| v.at(now).1.abs()).fold(0., f32::max);
+        let (from, speed) = values[i].at(now);
+        if stretch > 0. {
+            let limit = if i < 2 { 10. } else { (to * 0.08).clamp(0., 12.) };
+            values[i].liquid_to(now, to, timing, peak, stretch, limit);
+        } else {
+            values[i].flow_to(now, to, timing, peak);
+        }
+        if lens {
+            return Ok(());
+        }
         let a = c.CreateScalarKeyFrameAnimation()?;
-        let curve = c.CreateCubicBezierEasingFunction(Vector2 { X: timing.x1, Y: 0.0 }, Vector2 { X: timing.x2, Y: 1.0 })?;
-        a.InsertKeyFrame(0.0, values[i].value(now))?;
-        a.InsertKeyFrameWithEasingFunction(1.0, to, &curve)?;
+        a.InsertKeyFrame(0., from)?;
+        if stretch > 0. || speed != 0. {
+            // The fallback clip must match the optical path before the first
+            // lens frame. Sample more densely during the short braking phase.
+            // Linear interpolation avoids easing to a stop at each sample.
+            let linear = c.CreateLinearEasingFunction()?;
+            for j in 1..=40 {
+                let u = j as f32 / 40.;
+                let t = u * (0.28 + 0.72 * u);
+                let x = values[i].value(now + timing.duration.mul_f32(t));
+                a.InsertKeyFrameWithEasingFunction(t, x, &linear)?;
+            }
+        } else {
+            let curve = c.CreateCubicBezierEasingFunction(Vector2 { X: timing.x1, Y: 0. }, Vector2 { X: timing.x2, Y: 1. })?;
+            a.InsertKeyFrameWithEasingFunction(1., to, &curve)?;
+        }
         a.SetDuration(span(timing.duration))?;
-        self.props.StartAnimation(NAMES[i], &a)?;
-        values[i].smooth_to(now, to, timing);
-        Ok(())
+        self.props.StartAnimation(NAMES[i], &a)
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {
@@ -779,7 +787,8 @@ impl Glass {
         }
         let r = self.target().rect;
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
-        scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
+        let compression = (3.5 * self.motion.get().1.max(1.) / r.w.max(1.)).min(0.048);
+        scale(&self.root, None, if down { 1. - compression } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
@@ -881,8 +890,8 @@ impl Glass {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        fade(&self.root, Some(0.0), 1.0, time.mul_f32(0.75), Duration::ZERO)?;
+        zoom(&self.root, Some(0.955), 1.0, time)
     }
     pub fn fade_in(&self, time: Duration) -> Result<()> {
         self.show()?;
@@ -898,7 +907,7 @@ impl Glass {
         if self.refractive() {
             Ok(())
         } else {
-            zoom(&self.root, None, 0.96, time)
+            zoom(&self.root, None, 0.975, time)
         }
     }
     /// On its way out, but still to be seen.
@@ -937,6 +946,9 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
 
 /// Even cross-fade for the exchange of two aligned surfaces.
 pub fn dissolve(v: &impl Interface, into: bool, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return fade(v, None, if into { 1. } else { 0. }, time, Duration::ZERO);
+    }
     let v: Visual = v.cast()?;
     let c = v.Compositor()?;
     let a = c.CreateScalarKeyFrameAnimation()?;
@@ -958,7 +970,12 @@ pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, dela
     if let Some(f) = from {
         a.InsertKeyFrame(0.0, f)?;
     }
-    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
+    let curve = if to == 0. {
+        c.CreateCubicBezierEasingFunction(Vector2 { X: 0.27, Y: 0.12 }, Vector2 { X: 0.52, Y: 1. })?
+    } else {
+        c.CreateCubicBezierEasingFunction(Vector2 { X: 0.18, Y: 0.52 }, Vector2 { X: 0.28, Y: 1. })?
+    };
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &curve)?;
     a.SetDuration(span(time))?;
     if !delay.is_zero() {
         a.SetDelayTime(span(delay))?;
@@ -971,14 +988,18 @@ pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, dela
 const SIDES: [&HSTRING; 2] = [h!("Scale.X"), h!("Scale.Y")];
 
 pub fn zoom(v: &impl Interface, from: Option<f32>, to: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return scale(v, None, to, None, Duration::ZERO);
+    }
     let v: Visual = v.cast()?;
     let c = v.Compositor()?;
     let a = c.CreateScalarKeyFrameAnimation()?;
     if let Some(f) = from {
         a.InsertKeyFrame(0.0, f)?;
     }
-    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
-    a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+    let curve = if to < 1. { c.CreateCubicBezierEasingFunction(Vector2 { X: 0.28, Y: 0. }, Vector2 { X: 0.55, Y: 1. })? } else { ease(&c)? };
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &curve)?;
+    a.SetDuration(span(time))?;
     SIDES.iter().try_for_each(|n| v.StartAnimation(n, &a))
 }
 
@@ -1022,7 +1043,7 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
-    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.78 }, Vector2 { X: 0.28, Y: 1.0 })
 }
 
 #[cfg(test)]
@@ -1034,11 +1055,7 @@ mod tests {
         use crate::liquid::Liquid;
         use crate::Bitmap;
         use smooth_shapes::color::rgb;
-        use windows::Win32::System::WinRT::*;
-        let _queue = unsafe {
-            RoInitialize(RO_INIT_SINGLETHREADED)?;
-            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
-        };
+        let _queue = crate::test_dispatcher()?;
         let gfx = Gfx::new()?;
         let mut scene = Liquid::new(&gfx, &Bitmap::new(32, 24, [16, 32, 60, 255].repeat(32 * 24)), 640, 480)?;
         let pal = Palette::new(true, rgb(0x4477ff), 0.62);

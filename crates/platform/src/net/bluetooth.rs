@@ -10,6 +10,20 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_DEVICE_NOT_CONNECTED, ERROR_
 use windows::Win32::System::Ioctl::FILE_DEVICE_BLUETOOTH;
 use windows::Win32::System::IO::DeviceIoControl;
 
+use smooth_core::charge::{match_levels, Identity};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use windows::Devices::Enumeration::{DeviceWatcher, DeviceWatcherStatus};
+use windows::Foundation::TypedEventHandler;
+const AEP_CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
+const CONTAINER: &HSTRING = h!("System.Devices.ContainerId");
+const BTH: &HSTRING = h!("System.Devices.DeviceInstanceId:~<\"BTH\"");
+fn container(d: &DeviceInformation, key: &HSTRING) -> Option<u128> {
+    let id = d.Properties().ok()?.Lookup(key).ok()?.cast::<IPropertyValue>().ok()?.GetGuid().ok()?.to_u128();
+    (id != 0).then_some(id)
+}
 const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
 const ADDRESS: &HSTRING = h!("System.Devices.Aep.DeviceAddress");
 const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
@@ -29,6 +43,7 @@ fn add_device(devices: &mut Vec<Bluetooth>, device: Bluetooth) {
         Some(d) => {
             if device.connected && !d.connected {
                 d.name = device.name;
+                d.container = device.container;
             }
             d.connected |= device.connected;
         }
@@ -40,7 +55,7 @@ pub(super) fn paired(previous: &[Bluetooth], refresh_battery: bool) -> Result<Ve
     let classic = BluetoothDevice::GetDeviceSelectorFromPairingState(true)?;
     let le = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
     let selector = HSTRING::from(format!("({classic}) OR ({le})"));
-    let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), ADDRESS.clone()].into();
+    let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), ADDRESS.clone(), AEP_CONTAINER.clone()].into();
     let devices = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&selector, &props, DeviceInformationKind::AssociationEndpoint)?.join()?;
     let mut out = vec![];
     for d in devices {
@@ -51,34 +66,75 @@ pub(super) fn paired(previous: &[Bluetooth], refresh_battery: bool) -> Result<Ve
         let props = d.Properties()?;
         let connected = props.Lookup(CONNECTED).and_then(|v| v.cast::<IPropertyValue>()?.GetBoolean()).unwrap_or(false);
         let address = props.Lookup(ADDRESS).and_then(|v| v.cast::<IPropertyValue>()?.GetString()).ok().and_then(|s| address(&s.to_string()));
-        add_device(&mut out, Bluetooth { name, address, connected, battery: None });
+        add_device(&mut out, Bluetooth { name, address, connected, container: container(&d, AEP_CONTAINER), ..Default::default() });
     }
-    let newly_connected = out.iter().any(|d| d.connected && !previous.iter().any(|old| old.connected && old.address == d.address));
+    // A duplicate or missing name must not turn every half-second scan into a battery read.
+    let newly_connected = out.iter().any(|d| {
+        d.connected
+            && !previous
+                .iter()
+                .any(|old| old.connected && old.address == d.address && old.container == d.container && (d.address.is_some() || d.container.is_some() || d.name.eq_ignore_ascii_case(&old.name)))
+    });
     if (refresh_battery || newly_connected) && out.iter().any(|d| d.connected) {
-        for (name, level) in battery_levels().unwrap_or_default() {
-            // Some drivers expose the battery only on a device with a similar name.
-            let mut matching = out.iter_mut().filter(|d| d.connected && name.starts_with(&d.name));
-            if let (Some(d), None) = (matching.next(), matching.next()) {
-                d.battery = Some(level.min(100));
+        let readings = battery_levels().unwrap_or_default();
+        let devices: Vec<_> = out.iter().map(|d| Identity { name: &d.name, container: d.container }).collect();
+        let values: Vec<_> = readings.iter().map(|(name, id, level)| (Identity { name, container: *id }, *level)).collect();
+        let levels = match_levels(&devices, &values);
+        for (d, v) in out.iter_mut().zip(levels) {
+            if let Some((level, reliable)) = v.filter(|_| d.connected) {
+                d.battery = Some(level);
+                d.confirmed = reliable;
             }
         }
     } else {
-        for d in out.iter_mut().filter(|d| d.connected && d.address.is_some()) {
-            d.battery = previous.iter().find(|old| old.connected && old.address == d.address).and_then(|old| old.battery);
+        for i in 0..out.len() {
+            if let Some(old) = cached(&out[i], &out, previous) {
+                out[i].battery = old.battery;
+                out[i].confirmed = old.confirmed;
+            }
         }
     }
     out.sort_by_key(|d| (!d.connected, d.name.to_lowercase(), d.address));
     Ok(out)
 }
 
-fn battery_levels() -> Result<Vec<(String, u8)>> {
-    let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
+/// No cross-device reuse on a cache hit, including an unconfirmed name match.
+/// Count disconnected names too, just as on the original fresh reading.
+fn cached<'a>(d: &Bluetooth, current: &[Bluetooth], previous: &'a [Bluetooth]) -> Option<&'a Bluetooth> {
+    if !d.connected {
+        return None;
+    }
+    let same = |other: &&Bluetooth| {
+        if let Some(id) = d.container {
+            return other.container == Some(id);
+        }
+        if let Some(addr) = d.address {
+            return other.address == Some(addr);
+        }
+        !d.name.is_empty() && d.name.eq_ignore_ascii_case(&other.name)
+    };
+    if current.iter().filter(same).count() != 1 {
+        return None;
+    }
+    let mut candidates = previous.iter().filter(same);
+    let old = candidates.next()?;
+    if candidates.next().is_some() || !old.connected || d.container != old.container || d.address != old.address {
+        return None;
+    }
+    if !old.confirmed && (d.name != old.name || current.iter().filter(|v| v.name.eq_ignore_ascii_case(&d.name)).count() != 1) {
+        return None;
+    }
+    Some(old)
+}
+
+fn battery_levels() -> Result<Vec<(String, Option<u128>, u8)>> {
+    let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone(), CONTAINER.clone()].into();
     let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device)?.join()?;
     Ok(all
         .into_iter()
         .filter_map(|d| {
             let level = d.Properties().ok()?.Lookup(BATTERY).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()?;
-            Some((d.Name().ok()?.to_string(), level))
+            Some((d.Name().ok()?.to_string(), container(&d, CONTAINER), level))
         })
         .collect())
 }
@@ -123,9 +179,70 @@ pub(super) fn disconnect(address: u64) -> Result<()> {
     }
 }
 
+/// Watch properties, never poll in the background. Ignore enumeration events.
+pub(super) struct Changes(DeviceWatcher, i64, i64, i64);
+impl Changes {
+    pub(super) fn new(tx: std::sync::mpsc::Sender<super::Cmd>, queued: Arc<AtomicBool>) -> Result<Self> {
+        let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone(), h!("System.Devices.Connected").clone()].into();
+        let w = DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(BTH, &props, DeviceInformationKind::Device)?;
+        let notify = move |w: windows::core::Ref<'_, DeviceWatcher>| {
+            if w.as_ref().and_then(|w| w.Status().ok()) == Some(DeviceWatcherStatus::EnumerationCompleted) && !queued.swap(true, Ordering::Relaxed) {
+                let _ = tx.send(super::Cmd::ChargeEvent);
+            }
+            Ok(())
+        };
+        let add = notify.clone();
+        let remove = notify.clone();
+        let a = w.Added(&TypedEventHandler::new(move |w, _| add(w)))?;
+        let b = w.Removed(&TypedEventHandler::new(move |w, _| remove(w)))?;
+        let c = w.Updated(&TypedEventHandler::new(move |w, _| notify(w)))?;
+        let guard = Self(w, a, b, c);
+        guard.0.Start()?;
+        Ok(guard)
+    }
+}
+impl Drop for Changes {
+    fn drop(&mut self) {
+        let _ = self.0.Stop();
+        let _ = self.0.RemoveAdded(self.1);
+        let _ = self.0.RemoveRemoved(self.2);
+        let _ = self.0.RemoveUpdated(self.3);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Uses a local Windows DeviceWatcher, no connection or power changes"]
+    fn device_charge_watcher_lifecycle() {
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+        }
+        let (tx, _) = std::sync::mpsc::channel();
+        for _ in 0..50 {
+            let guard = Changes::new(tx.clone(), Arc::new(AtomicBool::new(false))).unwrap();
+            let watcher = guard.0.clone();
+            drop(guard);
+            assert!(matches!(watcher.Status().unwrap(), DeviceWatcherStatus::Stopping | DeviceWatcherStatus::Stopped));
+        }
+    }
+
+    #[test]
+    fn device_charge_cache_respects_reconnect_and_ambiguity() {
+        let a = Bluetooth { name: "Fixture".into(), connected: true, battery: Some(0), ..Default::default() };
+        let mut b = a.clone();
+        let previous = std::slice::from_ref(&a);
+        assert_eq!(cached(&a, previous, previous).unwrap().battery, Some(0));
+        b.connected = false;
+        assert!(cached(&a, &[a.clone(), b.clone()], previous).is_none());
+        assert!(cached(&a, previous, std::slice::from_ref(&b)).is_none());
+        b.connected = true;
+        b.address = Some(7);
+        assert!(cached(&b, std::slice::from_ref(&b), previous).is_none());
+    }
 
     #[test]
     fn same_name_does_not_merge_two_devices() {
@@ -137,7 +254,7 @@ mod tests {
         assert!(address("01:23:45").is_none());
         let mut devices = vec![];
         for (address, connected) in [(first, false), (second, true), (first, true)] {
-            add_device(&mut devices, Bluetooth { name: "AirPods Pro".into(), address, connected, battery: None });
+            add_device(&mut devices, Bluetooth { name: "AirPods Pro".into(), address, connected, ..Default::default() });
         }
         assert_eq!(devices.len(), 2);
         assert!(devices.iter().all(|d| d.connected));

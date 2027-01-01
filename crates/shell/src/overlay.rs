@@ -6,7 +6,7 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::liquid::Liquid;
+use smooth_compose::liquid::{Capture, Liquid};
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, Thumbs};
@@ -87,7 +87,7 @@ pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home(i) => Some(*i),
-        What::Player | What::Music | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::MediaSources | What::Player | What::Music | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         What::Widget(i @ Island::Mod(_)) => Some(*i),
         _ => None,
@@ -105,6 +105,7 @@ pub fn floating_rect(st: &State, ctx: Ctx, what: &What, from: Rect, size: (f32, 
     match what {
         What::Settings(_) => layout::settings_rect(st, ctx, size),
         w if in_the_middle(w) => layout::middle(ctx, size),
+        What::Palette => layout::palette(st, ctx, size),
         What::Start => layout::start(st, ctx, size),
         What::Menu(_) => layout::at(st, ctx, from.x, from.y, size),
         What::Tip(_) => layout::above(st, ctx, from, size, if over_apps { 19.0 } else { 9.0 }),
@@ -562,7 +563,7 @@ impl Overlay {
         self.release_liquid = None;
         let current = self.liquid.take();
         let Some(bitmap) = self.liquid_wall.as_ref() else { return };
-        let desktop = st.cfg.look.refract_windows.then_some((self.m.id, self.show));
+        let desktop = st.cfg.look.refract_windows.then_some(if st.cfg.look.share_glass { Capture::Filtered { show: self.show } } else { Capture::Duplicate { monitor: self.m.id, show: self.show } });
         self.liquid = current
             .filter(Liquid::healthy)
             .map(Ok)
@@ -1267,6 +1268,25 @@ impl Overlay {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
+        // OLE needs a synchronous answer, including between the last DragOver and Drop.
+        let mut protected = Vec::new();
+        for (slot, s) in self.layers() {
+            if matches!(s.what, What::Windows(_)) {
+                protected.push(px(s.rect, k));
+            }
+            if slot != Slot::Bar(Island::Apps) || s.what != What::Island(Island::Apps) {
+                continue;
+            }
+            let edge = self.to_the_edge(st, s.rect);
+            for spot in &s.page.out.spots {
+                if matches!(&spot.act,Act::App(id) if spot.drag.as_ref()==Some(id)) {
+                    let top = edge.y.min(s.rect.y);
+                    let bottom = edge.bottom().max(s.rect.bottom());
+                    protected.push(px(rect(s.rect.x + spot.r.x - 2., top, spot.r.w + 4., bottom - top), k));
+                }
+            }
+        }
+        crate::drop::publish(self.input, st.cfg.general.drag_hover_windows, st.cfg.home.stash, protected);
         if v != self.region {
             win::region(self.input, &v);
             self.region = v;
@@ -1580,6 +1600,8 @@ impl Overlay {
             Some("Liquid Glass unavailable. Using blur while reconnecting.")
         } else if self.liquid.as_ref().is_some_and(Liquid::live_unavailable) {
             Some("Live capture unavailable. Using wallpaper while reconnecting.")
+        } else if self.liquid.as_ref().is_some_and(Liquid::rtx_unavailable) {
+            Some("DXR unavailable on this adapter. Using the selected glass preset.")
         } else {
             None
         }

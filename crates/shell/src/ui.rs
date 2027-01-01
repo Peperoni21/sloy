@@ -91,6 +91,7 @@ pub mod g {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
+    Text,
     Button,
     Toggle(bool),
     Radio(bool),
@@ -174,6 +175,8 @@ pub struct Out {
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    /// Knobs are independent of the painted track on live scroll strips.
+    pub switches: Vec<(Rect, bool)>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
@@ -196,6 +199,7 @@ pub struct Ui<'a, 'p> {
     pub out: Out,
     pub ctx: Ctx,
     pub pinned: bool,
+    pub compose_switches: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -217,7 +221,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx, pinned: false }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, pinned: false, compose_switches: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -279,7 +283,17 @@ impl<'a, 'p> Ui<'a, 'p> {
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
         let q = (r.h / 2.0).min(14.0);
-        self.p.fill(r, q, bg);
+        match kind {
+            Kind::Primary => {
+                self.p.fill_gradient(r, q, &[(0., bg.mix(Color::WHITE, if self.c.dark { 0.095 } else { 0.025 })), (1., bg)], false);
+                self.p.stroke(r, q, 1., Color::WHITE.alpha(0.22));
+            }
+            Kind::Normal => {
+                self.p.fill_gradient(r, q, &[(0., bg.alpha(bg.a * 1.15)), (1., bg.alpha(bg.a * 0.82))], false);
+                self.p.stroke(r, q, 1., self.c.line.alpha(self.c.line.a * 0.75));
+            }
+            Kind::Quiet => {}
+        }
         match glyph {
             Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
             Some(gl) => {
@@ -298,11 +312,15 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.draw_toggle(r, pad, on);
         self.spot(r, label, radius, act).role = Role::Toggle(on);
     }
-    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
+    fn draw_toggle(&mut self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
         self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
-        let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+        self.p.stroke(t, 12., 1., if on { Color::WHITE.alpha(0.20) } else { self.c.line });
+        if self.compose_switches {
+            self.out.switches.push((t, on));
+        } else {
+            switch_thumb(self.p, switch_center(t, on), t.cy(), if on { self.c.on_accent } else { self.c.dim });
+        }
     }
     pub fn liquid(&self) -> bool {
         self.st.look.transparency && self.st.material() == smooth_core::config::Glass::Liquid
@@ -313,16 +331,17 @@ impl<'a, 'p> Ui<'a, 'p> {
     fn glass_level(&self, r: Rect, x: f32) {
         let c = self.c;
         let track = r.center(r.w, 24.);
-        let ink = if c.dark { Color::WHITE.mix(c.accent, 0.10) } else { c.accent.mix(Color::BLACK, 0.10) };
+        let ink = if c.dark { Color::WHITE.mix(c.accent, 0.38) } else { c.accent.mix(Color::BLACK, 0.10) };
         let shade = Color::BLACK.alpha(if c.dark { 0.25 } else { 0.13 });
         self.p.fill(track, 12., shade);
         self.p.stroke(track, 12., 1., c.line);
         let filled = rect(track.x, track.y, (x - track.x + 5.).min(track.w), track.h);
-        self.p.fill_gradient(filled, 12., &[(0., ink), (1., ink.alpha(0.88))], false);
+        self.p.fill_gradient(filled, 12., &[(0., ink), (1., ink.mix(c.accent, 0.46))], true);
         let thumb = rect(x - 10., r.cy() - 14., 20., 28.);
         self.p.fill(thumb.offset(0., 1.5), 10., Color::BLACK.alpha(0.19));
         self.p.fill_gradient(thumb, 10., &[(0., Color::WHITE), (1., Color::WHITE.mix(c.accent, 0.15))], false);
         self.p.stroke(thumb, 10., 1., Color::WHITE.alpha(0.78));
+        self.p.fill(thumb.center(2., 10.), 1., Color::BLACK.alpha(0.28));
     }
 
     pub fn slider(&mut self, r: Rect, value: f32, label: &str, slide: Slide) {
@@ -342,7 +361,7 @@ impl<'a, 'p> Ui<'a, 'p> {
 
     fn fine_slider(&self, rail: Rect, x: f32, slide: &Slide) {
         let (height, thumb) = match slide {
-            Slide::Seek => (5.0, 5.5),
+            Slide::Seek(_) => (5.0, 5.5),
             Slide::App(_) | Slide::PlayerVolume => (5.0, 6.5),
             _ => (8.0, 9.0),
         };
@@ -456,6 +475,19 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.fill(r, r.h * 0.26, c.track);
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
+}
+
+pub fn switch_center(track: Rect, on: bool) -> f32 {
+    if on {
+        track.right() - track.h / 2.
+    } else {
+        track.x + track.h / 2.
+    }
+}
+
+pub fn switch_thumb(p: &Painter, x: f32, y: f32, ink: Color) {
+    p.circle(x, y + 1., 8.75, Color::BLACK.alpha(0.14));
+    p.circle(x, y, 8.5, ink);
 }
 
 pub fn draw_sprite(p: &Painter, st: &State, d: &Drawn, r: Rect) {

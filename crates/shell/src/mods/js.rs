@@ -139,3 +139,23 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn mod_gallery_stopwatch_time() {
+    let src = include_str!("../../../../examples/mods/stopwatch/main.js");
+    let engine = Engine::new(&format!("var now=0; Date.now=function(){{return now;}}; {src}\nvar actual=onEvent; onEvent=function(e){{now=e.at*1000;return actual(e);}}")).unwrap();
+    let run =
+        |at: i32, kind: &str, a: &str| -> serde_json::Value { serde_json::from_str(&engine.event(&serde_json::json!({"type":kind,"action":a,"at":at,"language":"en"}).to_string()).unwrap()).unwrap() };
+    run(0, "button", "toggle");
+    assert_eq!(run(12, "button", "lap")["label"], "00:12");
+    run(20, "button", "toggle");
+    assert_eq!(run(41, "tick", ""), serde_json::json!({}));
+    run(50, "button", "toggle");
+    run(51, "panel-close", "");
+    let v = run(57, "button", "lap");
+    assert_eq!(v["label"], "00:27");
+    assert_eq!(v["body"], "Lap 2 · 00:15");
+    assert_eq!(run(3631, "visible", "")["label"], "1:00:01");
+    run(3632, "button", "toggle");
+    assert_eq!(run(3650, "button", "reset")["label"], "00:00");
+}

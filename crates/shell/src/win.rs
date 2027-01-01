@@ -30,6 +30,7 @@ pub enum Ev {
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, i32, i32, i32),
+    Palette(i32),
     Key(u16),
     Char(char),
     Active(isize, bool),
@@ -53,8 +54,8 @@ pub enum Ev {
     /// Another instance was started with this request.
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
-    Drag(isize, Option<(i32, i32)>),
-    Drop(isize, Vec<String>, Option<String>),
+    Drag(isize, u64, crate::drop::Kind, Option<(i32, i32)>),
+    StashDrop(isize, (i32, i32), Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
 }
@@ -68,11 +69,27 @@ pub enum Call {
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+    static MOUNTING: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+}
+
+// SetParent joins the two input queues. Windows can synchronously deactivate
+// our local input even when the previous app kept the foreground throughout.
+// Limit the exception to that call, never to a timer after opening a panel.
+pub fn mount_child(child: HWND, parent: isize) {
+    let previous = MOUNTING.replace(Some((parent, smooth_platform::wins::foreground())));
+    unsafe {
+        let _ = SetParent(child, Some(hwnd(parent)));
+    }
+    MOUNTING.set(previous);
+}
+
+fn mount_deactivation(input: isize, next: isize, front: isize) -> bool {
+    next == 0 && front != 0 && front != input && MOUNTING.get() == Some((input, front))
 }
 
 pub const WAKE: u32 = WM_APP + 1;
@@ -155,6 +172,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_HOTKEY if (PALETTE_ID..0xc000).contains(&(w.0 as i32)) => {
+                push(Ev::Palette(w.0 as i32));
+                return LRESULT(0);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if w.0 == VK_RETURN.0 as usize && l.0 & (1 << 30) != 0 => return LRESULT(0),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 push(Ev::Key(w.0 as u16));
                 // Alt+F4 must reach nobody, F10 must not open a menu.
@@ -176,13 +198,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_ACTIVATE => {
-                push(Ev::Active(me, w.0 & 0xffff != WA_INACTIVE as usize));
+                let on = w.0 & 0xffff != WA_INACTIVE as usize;
+                if on || !mount_deactivation(me, l.0, smooth_platform::wins::foreground()) {
+                    push(Ev::Active(me, on));
+                }
                 // This is what gives the window the keyboard.
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
-            WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                crate::drop::stale();
+                push(Ev::Display)
+            }
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
@@ -422,4 +450,185 @@ pub fn call(c: Call) -> Option<u32> {
         GetWindowThreadProcessId(h, Some(&mut pid));
         PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
     }
+}
+
+use smooth_core::config::PaletteShortcut;
+const PALETTE_ID: i32 = 0x150;
+#[derive(Default)]
+pub struct PaletteKey {
+    requested: Option<PaletteShortcut>,
+    pub active: Option<(i32, PaletteShortcut)>,
+    pub error: Option<u32>,
+    cleanup: Option<i32>,
+    paused_failure: Option<(PaletteShortcut, Option<PaletteShortcut>, u32)>,
+    sequence: i32,
+}
+impl PaletteKey {
+    pub fn accepts(&self, id: i32) -> bool {
+        self.requested.is_some() && self.active.is_some_and(|(current, _)| current == id)
+    }
+    /// Temporary suspension must not silently retry a refused replacement.
+    pub fn update(&mut self, wanted: Option<PaletteShortcut>, available: bool, mut register: impl FnMut(i32, Option<PaletteShortcut>) -> std::result::Result<(), u32>) {
+        if wanted.is_none() || self.paused_failure.is_some_and(|(key, _, _)| Some(key) != wanted) {
+            self.paused_failure = None;
+        }
+        if !available {
+            if let (Some(key), Some(error)) = (wanted, self.error) {
+                if self.requested == wanted && self.cleanup.is_none() {
+                    self.paused_failure = Some((key, self.active.map(|(_, k)| k), error));
+                }
+            }
+            self.sync(None, register);
+        } else if let Some((key, previous, error)) = self.paused_failure.take() {
+            self.sync(previous, &mut register);
+            self.requested = Some(key);
+            self.error.get_or_insert(error);
+        } else {
+            self.sync(wanted, register);
+        }
+    }
+
+    pub fn sync(&mut self, wanted: Option<PaletteShortcut>, mut register: impl FnMut(i32, Option<PaletteShortcut>) -> std::result::Result<(), u32>) {
+        if self.requested != wanted || wanted.is_none() {
+            self.error = None;
+            self.requested = wanted;
+        }
+        if self.error.is_some() {
+            return;
+        }
+        if let Some(id) = self.cleanup {
+            self.error = register(id, None).err();
+            if self.error.is_none() {
+                self.cleanup = None;
+            } else if wanted.is_some() {
+                return;
+            }
+        }
+        let Some(key) = wanted else {
+            if let Some((id, _)) = self.active {
+                match register(id, None) {
+                    Ok(()) => self.active = None,
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            return;
+        };
+        if self.active.is_some_and(|(_, key_now)| key_now == key) {
+            return;
+        }
+        // Never reuse an ID while stale WM_HOTKEY messages could still be queued.
+        let id = PALETTE_ID + self.sequence;
+        if id >= 0xc000 {
+            self.error = Some(8);
+            return;
+        }
+        self.sequence += 1;
+        if let Err(e) = register(id, Some(key)) {
+            self.error = Some(e);
+            return;
+        }
+        if let Some((old, _)) = self.active {
+            if let Err(e) = register(old, None) {
+                if register(id, None).is_err() {
+                    self.cleanup = Some(id);
+                }
+                self.error = Some(e);
+                return;
+            }
+        }
+        self.active = Some((id, key));
+    }
+}
+pub fn palette_key(host: isize, id: i32, take: Option<PaletteShortcut>) -> std::result::Result<(), u32> {
+    unsafe {
+        if let Some(key) = take {
+            let mods = match key {
+                PaletteShortcut::AltSpace => MOD_ALT,
+                PaletteShortcut::CtrlShiftSpace => MOD_CONTROL | MOD_SHIFT,
+            };
+            RegisterHotKey(Some(hwnd(host)), id, mods | MOD_NOREPEAT, VK_SPACE.0 as u32)
+        } else {
+            UnregisterHotKey(Some(hwnd(host)), id)
+        }
+    }
+    .map_err(|error| error.code().0 as u32 & 0xffff)
+}
+#[test]
+fn palette_ui_hotkey_lifecycle_and_conflict() {
+    let mut key = PaletteKey::default();
+    let mut calls = vec![];
+    for on in [false, true, true, false, true, false] {
+        key.sync(on.then_some(PaletteShortcut::AltSpace), |_, take| {
+            calls.push(take.is_some());
+            Ok(())
+        });
+        assert_eq!(key.active.is_some(), on);
+    }
+    assert_eq!(calls, [true, false, true, false]);
+    key.sync(Some(PaletteShortcut::AltSpace), |_, _| Err(1409));
+    assert_eq!(key.error, Some(1409));
+    key.sync(Some(PaletteShortcut::AltSpace), |_, _| panic!("retry must be explicit"));
+    assert!(key.active.is_none());
+}
+
+#[test]
+fn palette_shortcut_swap_and_rollback() {
+    use PaletteShortcut::*;
+    let mut k = PaletteKey::default();
+    k.sync(Some(AltSpace), |_, _| Err(1409));
+    assert_eq!(k.error, Some(1409));
+    k.sync(Some(CtrlShiftSpace), |_, _| Err(1409));
+    assert!(k.active.is_none());
+    k.sync(Some(AltSpace), |_, _| Ok(()));
+    let old = k.active.unwrap().0;
+    k.sync(Some(CtrlShiftSpace), |id, on| {
+        assert_ne!(id, old);
+        assert!(on.is_some());
+        Err(1409)
+    });
+    assert!(k.accepts(old));
+    k.sync(Some(CtrlShiftSpace), |_, _| panic!());
+    k.error = None;
+    k.sync(Some(CtrlShiftSpace), |_, on| on.map_or(Err(5), |_| Ok(())));
+    assert!(k.accepts(old) && k.cleanup.is_some());
+    k.error = None;
+    k.sync(Some(CtrlShiftSpace), |_, _| Ok(()));
+    assert!(!k.accepts(old) && k.cleanup.is_none());
+    k.sync(None, |_, _| Ok(()));
+    assert!(k.active.is_none());
+}
+
+#[test]
+fn embedding_filters_only_the_parents_synchronous_loss_with_unchanged_foreground() {
+    let (parent, outside) = (18, 27);
+    assert!(!mount_deactivation(parent, 0, outside));
+    MOUNTING.set(Some((parent, outside)));
+    assert!(mount_deactivation(parent, 0, outside));
+    assert!(!mount_deactivation(parent, 0, 36));
+    assert!(!mount_deactivation(parent, 36, outside));
+    assert!(!mount_deactivation(36, 0, outside));
+    MOUNTING.set(Some((parent, parent)));
+    assert!(!mount_deactivation(parent, 0, parent));
+    MOUNTING.set(None);
+    assert!(!mount_deactivation(parent, 0, outside));
+}
+
+#[test]
+fn palette_shortcut_conflict_survives_game() {
+    use PaletteShortcut::*;
+    let mut key = PaletteKey::default();
+    key.update(Some(AltSpace), true, |_, _| Ok(()));
+    let old = key.active.unwrap().0;
+    key.update(Some(CtrlShiftSpace), true, |_, _| Err(1409));
+    key.update(Some(CtrlShiftSpace), false, |id, k| {
+        assert_eq!(id, old);
+        assert!(k.is_none());
+        Ok(())
+    });
+    key.update(Some(CtrlShiftSpace), true, |_, k| {
+        assert_eq!(k, Some(AltSpace));
+        Ok(())
+    });
+    assert_eq!(key.error, Some(1409));
+    assert!(!key.accepts(old) && key.accepts(key.active.unwrap().0));
 }

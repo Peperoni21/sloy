@@ -1,0 +1,12 @@
+api = 1
+id = "layers-spotify"
+name = "Spotify · Spotifast"
+version = "0.19.0"
+description = "Spotifast в капсуле. Для воспроизведения нужен Spotify Premium."
+placement = "both"
+panel = "native"
+icon = "♫"
+
+[settings.home]
+label = "Spotify на главной панели"
+default = true
