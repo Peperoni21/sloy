@@ -1149,6 +1149,47 @@ impl State {
     }
 }
 
+impl Hit {
+    /// Compare the payload, never the localized label or rank.
+    pub fn same_action(&self, other: &Self) -> bool {
+        use Act::*;
+        match (&self.act, &other.act) {
+            (Launch(a), Launch(b)) | (Copy(a), Copy(b)) => a == b,
+            (Url(a), Url(b)) => a == b && self.kind == other.kind,
+            (SearchWindow(a, p), SearchWindow(b, q)) => a == b && p == q,
+            (Timer(a), Timer(b)) => a == b,
+            (Open(a), Open(b)) => a == b,
+            (OpenSpace(a), OpenSpace(b)) => a == b && self.title == other.title,
+            (Session(a), Session(b)) => a == b,
+            (Focus, Focus) | (ColorPicker, ColorPicker) => true,
+            _ => false,
+        }
+    }
+}
+impl State {
+    pub fn reveal_result(&mut self) {
+        self.search_top = self.search_top.min(self.results.len().saturating_sub(1));
+        if self.selected < self.results.len() {
+            self.search_top = self.search_top.min(self.selected).max((self.selected + 1).saturating_sub(crate::views::start::ROWS));
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct StartView {
+    pub folder: Option<String>,
+    pub naming: Option<smooth_core::start::Edit>,
+    pub target: Option<smooth_core::start::Edit>,
+    pub ready: bool,
+    pub restore: Option<String>,
+    pub scroll: f32,
+}
+impl State {
+    pub fn folder(&self) -> Option<&smooth_core::start::StartFolder> {
+        self.cfg.bar.start_folders.iter().find(|f| Some(&f.id) == self.start.folder.as_ref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,46 +1289,5 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
-    }
-}
-
-impl Hit {
-    /// Compare the payload, never the localized label or rank.
-    pub fn same_action(&self, other: &Self) -> bool {
-        use Act::*;
-        match (&self.act, &other.act) {
-            (Launch(a), Launch(b)) | (Copy(a), Copy(b)) => a == b,
-            (Url(a), Url(b)) => a == b && self.kind == other.kind,
-            (SearchWindow(a, p), SearchWindow(b, q)) => a == b && p == q,
-            (Timer(a), Timer(b)) => a == b,
-            (Open(a), Open(b)) => a == b,
-            (OpenSpace(a), OpenSpace(b)) => a == b && self.title == other.title,
-            (Session(a), Session(b)) => a == b,
-            (Focus, Focus) | (ColorPicker, ColorPicker) => true,
-            _ => false,
-        }
-    }
-}
-impl State {
-    pub fn reveal_result(&mut self) {
-        self.search_top = self.search_top.min(self.results.len().saturating_sub(1));
-        if self.selected < self.results.len() {
-            self.search_top = self.search_top.min(self.selected).max((self.selected + 1).saturating_sub(crate::views::start::ROWS));
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct StartView {
-    pub folder: Option<String>,
-    pub naming: Option<smooth_core::start::Edit>,
-    pub target: Option<smooth_core::start::Edit>,
-    pub ready: bool,
-    pub restore: Option<String>,
-    pub scroll: f32,
-}
-impl State {
-    pub fn folder(&self) -> Option<&smooth_core::start::StartFolder> {
-        self.cfg.bar.start_folders.iter().find(|f| Some(&f.id) == self.start.folder.as_ref())
     }
 }
